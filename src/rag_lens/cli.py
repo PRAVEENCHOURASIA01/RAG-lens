@@ -1,4 +1,5 @@
 import argparse
+import statistics
 import time
 from pathlib import Path
 
@@ -12,8 +13,8 @@ from rag_lens.hardware import detect_hardware
 from rag_lens.ingest.models import Document
 from rag_lens.ingest.store import DocumentStore
 from rag_lens.pipeline import (
-    build_dense_retriever,
     build_indexed_corpus,
+    build_retrieval_pipeline,
     chunk_documents,
     count_truncated,
     load_embedding_model,
@@ -22,10 +23,14 @@ from rag_lens.retrieval.benchmark import (
     IndexBenchmark,
     benchmark_index,
     index_variants,
+    percentile,
     probe_queries,
     synthetic_vectors,
 )
 from rag_lens.retrieval.dense import chunk_embedding_text
+from rag_lens.retrieval.models import ScoredChunk
+from rag_lens.retrieval.pipeline import RetrievalPipeline, RetrievalTrace, StageResult
+from rag_lens.retrieval.rerank import CrossEncoderReranker
 
 STRATEGIES = ("fixed", "recursive", "sentence", "semantic")
 BACKENDS = ("numpy", "lancedb-flat", "lancedb-hnsw")
@@ -46,15 +51,22 @@ def build_parser() -> argparse.ArgumentParser:
     chunk_command.add_argument("--tokenizer", choices=["regex", "embedding-model"], default=None)
     chunk_command.add_argument("--doc", default=None, help="Print the chunks of one document.")
     commands.add_parser("index", help="Chunk and embed the corpus, using the caches.")
-    search_command = commands.add_parser("search", help="Dense search for one query.")
+    search_command = commands.add_parser("search", help="Retrieve chunks for one query.")
     search_command.add_argument("query")
     search_command.add_argument("--k", type=int, default=None)
     search_command.add_argument("--backend", choices=BACKENDS, default=None)
+    search_command.add_argument("--retriever", choices=["dense", "bm25", "hybrid"])
+    search_command.add_argument("--rerank", action=argparse.BooleanOptionalAction, default=None)
+    search_command.add_argument("--sources", nargs="+", help="Allowed document path prefixes.")
+    search_command.add_argument("--show", type=int, default=5, help="Rows shown per stage.")
+    search_command.add_argument("--explain", action="store_true", help="Show BM25 terms.")
     bench_command = commands.add_parser("bench-vectors", help="Compare vector indexes.")
     bench_command.add_argument("--queries", type=int, default=100)
     bench_command.add_argument("--k", type=int, default=10)
     bench_command.add_argument("--synthetic", default="10000,100000")
     commands.add_parser("tokens", help="Compare regex and embedding-model token counts.")
+    retrieval_bench = commands.add_parser("bench-retrieval", help="Time each retrieval stage.")
+    retrieval_bench.add_argument("--queries", type=int, default=50)
     return parser
 
 
@@ -144,19 +156,91 @@ def run_index(settings: Settings) -> None:
     print(" ".join(f"{name}={value:.3f}" for name, value in corpus.timings.items()))
 
 
-def run_search(settings: Settings, options: argparse.Namespace) -> None:
-    if options.backend:
-        settings = with_overrides(settings, "retrieval", {"vector_backend": options.backend})
-    model = load_embedding_model(settings)
-    corpus = build_indexed_corpus(settings, model)
-    retriever = build_dense_retriever(settings, corpus, model)
-    results, trace = retriever.retrieve(options.query, options.k or settings.retrieval.top_k)
-    print(trace.model_dump_json(indent=2))
-    for result in results:
+def preview(text: str, width: int = 110) -> str:
+    return " ".join(text.split())[:width]
+
+
+def print_stage(stage: StageResult, shown: int) -> None:
+    print(f"\n== {stage.name} ({stage.milliseconds:.2f} ms, {len(stage.results)} results)")
+    for result in stage.results[:shown]:
         chunk = result.chunk
-        heading = " > ".join(chunk.heading_path)
-        preview = " ".join(chunk.text.split())[:160]
-        print(f"{result.rank:>2}. {result.score:.4f} {chunk.doc_id} [{heading}]\n    {preview}")
+        ranks = stage.fused_ranks.get(chunk.chunk_id)
+        origin = " ".join(f"{name}#{rank}" for name, rank in (ranks or {}).items())
+        print(f"{result.rank:>3}. {result.score:9.4f}  {chunk.doc_id} {origin}")
+        print(f"      [{' > '.join(chunk.heading_path)}] {preview(chunk.text)}")
+
+
+def print_rank_changes(trace: RetrievalTrace, shown: int) -> None:
+    if not trace.rank_changes:
+        return
+    print("\n== rank changes from reranking (before -> after)")
+    for change in trace.rank_changes[:shown]:
+        arrow = "up" if change.moved > 0 else "down" if change.moved < 0 else "same"
+        print(
+            f"  #{change.before:>2} -> #{change.after:>2}  {arrow} {abs(change.moved):>2}  "
+            f"score={change.score:8.3f}  {change.chunk_id}"
+        )
+
+
+def print_bm25_explanation(
+    pipeline: RetrievalPipeline, query: str, results: list[ScoredChunk]
+) -> None:
+    if pipeline.bm25 is None:
+        return
+    print("\n== BM25 term contributions for the final results")
+    for result in results:
+        position = pipeline.positions[result.chunk.chunk_id]
+        parts = [
+            f"{c.term}(tf={c.term_frequency},df={c.document_frequency},+{c.contribution:.2f})"
+            for c in pipeline.bm25.explain(query, position)
+            if c.term_frequency
+        ]
+        print(f"  #{result.rank} {result.chunk.doc_id}: {' '.join(parts) or 'no matching terms'}")
+
+
+def search_settings(settings: Settings, options: argparse.Namespace) -> Settings:
+    retrieval: dict[str, object] = {}
+    if options.backend:
+        retrieval["vector_backend"] = options.backend
+    if options.retriever:
+        retrieval["retriever"] = options.retriever
+    if options.k:
+        retrieval["top_k"] = options.k
+    if options.sources:
+        retrieval["allowed_source_prefixes"] = tuple(options.sources)
+    settings = with_overrides(settings, "retrieval", retrieval)
+    if options.rerank is not None:
+        settings = with_overrides(settings, "rerank", {"enabled": options.rerank})
+    return settings
+
+
+def run_search(settings: Settings, options: argparse.Namespace) -> None:
+    settings = search_settings(settings, options)
+    needs_model = settings.retrieval.retriever != "bm25"
+    model = load_embedding_model(settings) if needs_model else None
+    reranker = CrossEncoderReranker(settings.rerank) if settings.rerank.enabled else None
+    corpus = build_indexed_corpus(settings, model)
+    pipeline = build_retrieval_pipeline(settings, corpus, model, reranker)
+    results, trace = pipeline.retrieve(options.query)
+    print(f"query: {trace.query}")
+    print(
+        f"retriever={trace.retriever} rerank={settings.rerank.enabled} "
+        f"allowed_chunks={trace.allowed_chunks if trace.allowed_chunks is not None else 'all'}"
+    )
+    if trace.query_terms:
+        print(f"BM25 query terms: {trace.query_terms}")
+    if trace.dense:
+        print(
+            f"query embedding: dimensions={trace.dense.dimensions} "
+            f"norm={trace.dense.query_norm:.4f}"
+            f" embed_ms={trace.dense.embed_ms:.1f}"
+        )
+    for stage in trace.stages:
+        print_stage(stage, options.show)
+    print_rank_changes(trace, options.show)
+    if options.explain:
+        print_bm25_explanation(pipeline, options.query, results)
+    print(f"\ntotal retrieval ms={trace.total_milliseconds:.1f}")
 
 
 def print_benchmarks(rows: list[IndexBenchmark]) -> None:
@@ -236,9 +320,48 @@ def run_tokens(settings: Settings) -> None:
             print(f"| {signature} | {len(chunks)} | {over} | {max(counts)} |")
 
 
+RETRIEVAL_VARIANTS = (
+    ("dense", False),
+    ("bm25", False),
+    ("hybrid", False),
+    ("hybrid", True),
+)
+
+
+def run_bench_retrieval(settings: Settings, options: argparse.Namespace) -> None:
+    model = load_embedding_model(settings)
+    reranker = CrossEncoderReranker(settings.rerank)
+    corpus = build_indexed_corpus(settings, model)
+    probes = probe_queries(corpus.chunks, options.queries, settings.seed)
+    print(f"probes={len(probes)} chunks={len(corpus.chunks)} top_k={settings.retrieval.top_k}")
+    print("| retriever | rerank | stage | median ms | p95 ms | source chunk in top k |")
+    print("| --- | --- | --- | ---: | ---: | ---: |")
+    for retriever, rerank_enabled in RETRIEVAL_VARIANTS:
+        variant = with_overrides(settings, "retrieval", {"retriever": retriever})
+        variant = with_overrides(variant, "rerank", {"enabled": rerank_enabled})
+        pipeline = build_retrieval_pipeline(variant, corpus, model, reranker)
+        pipeline.retrieve(probes[0][1])
+        stage_times: dict[str, list[float]] = {}
+        found = 0
+        for position, text in probes:
+            results, trace = pipeline.retrieve(text)
+            found += any(r.chunk.chunk_id == corpus.chunks[position].chunk_id for r in results)
+            for stage in trace.stages:
+                stage_times.setdefault(stage.name, []).append(stage.milliseconds)
+            stage_times.setdefault("total", []).append(trace.total_milliseconds)
+        for stage_name, values in stage_times.items():
+            share = f"{found / len(probes):.2f}" if stage_name == "total" else ""
+            print(
+                f"| {retriever} | {rerank_enabled} | {stage_name} | "
+                f"{statistics.median(values):.2f} | {percentile(values, 0.95):.2f} | {share} |"
+            )
+
+
 def run_download(settings: Settings) -> None:
     model = load_embedding_model(with_overrides(settings, "embedding", {"allow_download": True}))
     print(f"ready: {model.model.name} dimensions={model.model.dimension}")
+    reranker = CrossEncoderReranker(settings.rerank, allow_download=True)
+    print(f"ready: {reranker.name}")
 
 
 def main(arguments: list[str] | None = None) -> int:
@@ -263,4 +386,6 @@ def main(arguments: list[str] | None = None) -> int:
         run_bench_vectors(settings, options)
     elif options.command == "tokens":
         run_tokens(settings)
+    elif options.command == "bench-retrieval":
+        run_bench_retrieval(settings, options)
     return 0

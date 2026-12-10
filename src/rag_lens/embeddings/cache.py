@@ -62,15 +62,14 @@ class CachedEmbedder:
     def name(self) -> str:
         return self.inner.name
 
-    def _cached(self, texts: Sequence[str], kind: str) -> Matrix:
-        keys = [text_key(text, kind) for text in texts]
+    def _cached(self, texts: Sequence[str]) -> Matrix:
+        keys = [text_key(text, "document") for text in texts]
         found = self.cache.get_many(self.name, keys)
         missing = {key: text for key, text in zip(keys, texts, strict=True) if key not in found}
         self.hits += len(found)
         self.misses += len(missing)
         if missing:
-            compute = self.inner.embed if kind == "document" else self.inner.embed_queries
-            computed = compute(list(missing.values()))
+            computed = self.inner.embed(list(missing.values()))
             new_vectors = dict(zip(missing, computed, strict=True))
             self.cache.put_many(self.name, new_vectors)
             found.update(new_vectors)
@@ -79,7 +78,8 @@ class CachedEmbedder:
         return np.vstack([found[key] for key in keys]).astype(np.float32)
 
     def embed(self, texts: Sequence[str]) -> Matrix:
-        return self._cached(texts, "document")
+        return self._cached(texts)
 
     def embed_queries(self, texts: Sequence[str]) -> Matrix:
-        return self._cached(texts, "query")
+        """Queries are not cached, so query latency is always measured honestly."""
+        return self.inner.embed_queries(texts)

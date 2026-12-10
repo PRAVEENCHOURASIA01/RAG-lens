@@ -21,12 +21,13 @@ def test_each_distinct_text_is_embedded_once_and_survives_reopening(tmp_path: Pa
     assert np.array_equal(second, first[[1, 0]])
 
 
-def test_queries_and_documents_are_cached_separately(tmp_path: Path) -> None:
+def test_queries_are_never_served_from_the_cache(tmp_path: Path) -> None:
     inner = TopicEmbedder()
     cached = CachedEmbedder(inner, EmbeddingCache(tmp_path / "e.sqlite"))
     cached.embed(["a cat"])
     cached.embed_queries(["a cat"])
-    assert len(inner.calls) == 2
+    cached.embed_queries(["a cat"])
+    assert len(inner.calls) == 3
 
 
 def test_models_do_not_share_cache_entries(tmp_path: Path) -> None:

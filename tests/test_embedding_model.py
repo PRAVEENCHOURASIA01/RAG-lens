@@ -1,11 +1,12 @@
 import numpy as np
 import pytest
 
-from rag_lens.config import EmbeddingSettings
+from rag_lens.config import EmbeddingSettings, RerankSettings
 from rag_lens.embeddings.sentence_transformer import (
     ModelNotAvailableError,
     SentenceTransformerEmbedder,
 )
+from rag_lens.retrieval.rerank import CrossEncoderReranker, RerankerNotAvailableError
 
 pytestmark = pytest.mark.model
 
@@ -38,3 +39,20 @@ def test_model_tokenizer_offsets_point_into_the_text(embedder: SentenceTransform
     tokens = embedder.tokenizer().tokenize(text)
     assert all(text[token.start : token.end] == token.text for token in tokens)
     assert len(tokens) > len(text.split())
+
+
+@pytest.fixture(scope="module")
+def reranker() -> CrossEncoderReranker:
+    try:
+        return CrossEncoderReranker(RerankSettings())
+    except RerankerNotAvailableError:
+        pytest.skip("Reranker not downloaded; run: uv run rag-lens download-models")
+
+
+def test_cross_encoder_prefers_the_answering_passage(reranker: CrossEncoderReranker) -> None:
+    scores = reranker.score(
+        "Which files are blocked?",
+        ["Bananas are yellow.", "The server blocks .env and *.key files."],
+    )
+    assert scores[1] > scores[0]
+    assert reranker.score("q", []) == []

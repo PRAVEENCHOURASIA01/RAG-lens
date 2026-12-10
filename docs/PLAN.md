@@ -67,7 +67,7 @@ src/rag_lens/
 1. Plan, corpus choice, repository setup. **Done.**
 2. Ingestion and chunking. **Done.**
 3. Embeddings and brute-force vector search. **Done.**
-4. BM25, hybrid fusion and reranking.
+4. BM25, hybrid fusion and reranking. **Done.**
 5. Generation with citations.
 6. Golden dataset and evaluation harness.
 7. Experiments, ablations and failure analysis.
@@ -211,6 +211,78 @@ Conclusions drawn only from these numbers:
 | On Linux, PyTorch comes from PyTorch's CPU-only package index | PyPI default | The PyPI Linux wheel pulls several GB of CUDA libraries that CI does not need |
 | Heading-path prefix for embeddings implemented but off by default | On by default | Its effect must be measured with the golden dataset (phase 6) before it becomes a default |
 
+## Phase 4 results: BM25, fusion and reranking
+
+Reranker: `cross-encoder/ms-marco-MiniLM-L-6-v2`, revision
+`233902d25c440f23af6f7d6e94d2946bac0bee0a`, CPU. Its scores are raw logits (for example 5.06 for a
+relevant pair and -11.2 for an unrelated one), not probabilities.
+
+BM25 over recursive-256 chunks: 940 documents, 6,865 distinct terms, average length 78.9 terms,
+built in 129.7 ms (`k1 = 1.5`, `b = 0.75`).
+
+### Latency per stage (`uv run rag-lens bench-retrieval`)
+
+50 probe queries (one sentence from each of 50 random chunks, seed 13), top_k = 5, 20 candidates
+per retriever, reranking the top 20 fused candidates. Query embeddings are not cached, so every
+dense time includes embedding the query.
+
+| Retriever | Rerank | Stage | Median ms | p95 ms |
+| --- | --- | --- | ---: | ---: |
+| dense | no | dense (embed + search) | 8.75 | 11.24 |
+| bm25 | no | bm25 | 0.45 | 0.82 |
+| hybrid | no | dense / bm25 / fusion | 8.70 / 0.62 / 0.10 | 10.83 / 1.08 / 0.11 |
+| hybrid | no | **total** | **9.35** | **12.20** |
+| hybrid | yes | rerank (20 pairs) | 285.23 | 368.21 |
+| hybrid | yes | **total** | **294.81** | **380.58** |
+
+On this hardware, reranking 20 candidates multiplies retrieval latency by about 30 (9.35 ms to
+294.81 ms median). Whether it improves quality enough to justify that is measured with the golden
+dataset in phase 6.
+
+The same run reports how often the probe's own chunk was in the top 5: dense 0.94, BM25 1.00,
+hybrid 0.96, hybrid + rerank 1.00. **This is not a quality comparison.** The probes are sentences
+copied from the chunks, so they share exact words with their source, which favours BM25 by
+construction.
+
+### Worked example: the distractor query
+
+`uv run rag-lens search "Which files can the server never read?" --retriever hybrid --rerank`
+
+The chunk that answers it is the secret-file blocklist in `devops-mcp/SECURITY.md` ("Reading
+secrets | Blocklist (`.env*`, `*.pem`, `*.key`, ...)").
+
+| Stage | Rank of the blocklist chunk | DevOps MCP chunks in top 5 |
+| --- | ---: | ---: |
+| dense | 16 | 1 |
+| bm25 | 3 | 4 |
+| fusion (RRF, k = 60) | 4 | 2 |
+| rerank | 3 | 4 |
+
+BM25 helped because the chunk shares the words "read", "file" and "never" with the query, while
+the dense model rated generic server/file passages from PEP 3333 as closer. This is one query; it
+shows the mechanism, not a general result.
+
+### Access control by metadata filter
+
+`uv run rag-lens search "..." --sources devops-mcp/` restricts every stage to 249 of the 940 chunks
+(`--sources peps/pep-0008` leaves 60). Unit tests check that a document outside the allowed
+prefixes never appears in the dense, BM25, fusion or rerank output, for both the NumPy and
+LanceDB backends.
+
+## Phase 4 design decisions
+
+| Decision | Alternatives | Reason |
+| --- | --- | --- |
+| BM25 written by hand with an inverted index (term -> list of (chunk, tf)) | `rank_bm25`, Tantivy, Elasticsearch | Every number can be explained; `explain()` returns each term's tf, df, idf and contribution |
+| idf = ln(1 + (N - df + 0.5) / (df + 0.5)) (the Lucene form) | Original Robertson idf | The original can go negative for terms in more than half the documents; this form never does |
+| Repeated query terms counted once | Count every occurrence | A user repeating a word should not double its weight |
+| Analyzer: NFKC, lowercase, identifier splitting (keeping the whole identifier too), a small stopword list, plural-only stemming; each step can be switched off | Porter stemmer, no splitting | Technical text is full of `snake_case` and `camelCase` names; a full stemmer is hard to explain and conflates words such as "general" and "generate" |
+| Reciprocal Rank Fusion with k = 60 | Weighted sum of normalized scores | Cosine scores (about 0.5 to 0.8) and BM25 scores (0 to about 20) are on different scales; RRF uses only ranks, so no normalization is needed. k = 60 is the value from the original RRF paper |
+| Rerank the top 20 fused candidates with a cross-encoder | Rerank everything; no reranking | A cross-encoder must run once per (query, chunk) pair; 20 pairs already cost about 285 ms on this CPU |
+| Metadata filter applied before ranking (pre-filter) | Filter the top k afterwards (post-filter) | Post-filtering can return fewer than k results and lets forbidden chunks take ranking slots; pre-filtering cannot leak them into any stage |
+| Query embeddings are not cached | Cache them like documents | A cached query made later benchmark configurations look 100 times faster than the first; caching repeated queries can be added once it is measured separately |
+| BM25-only search does not load the embedding model | Always load it | A fully download-free retrieval path: `rag-lens search "..." --retriever bm25` |
+
 ## Failure cases noticed so far (input for phase 7)
 
 Recorded as they were seen, with the command that shows them. They are examples, not measurements.
@@ -219,10 +291,11 @@ Recorded as they were seen, with the command that shows them. They are examples,
    (dense, recursive-256): four of the top five results come from PEP 3333 (WSGI), which talks
    about servers reading files; the DevOps MCP answer (blocked secret files) is not in the top 5.
    The query shares generic words ("server", "read", "files") with an unrelated document.
-2. **Rare nickname.** `uv run rag-lens search "walrus operator" --backend lancedb-flat`: PEP 572 is
-   first, but ranks 2 to 5 are unrelated. The word "walrus" does not occur in the indexed corpus
-   (`grep -ril walrus corpus` finds nothing), so this is a vocabulary-mismatch case for
-   comparing BM25 and dense retrieval in phase 4.
+2. **Rare nickname.** `uv run rag-lens search "walrus operator" --retriever dense`: PEP 572 is
+   first, but ranks 2 to 5 are unrelated. **Correction (phase 4):** an earlier version of this
+   note said "walrus" does not occur in the corpus, based on `grep`. That was wrong: `grep` cannot
+   read the compressed PDF. The parsed text of `pdf/pep-0572.pdf` contains it exactly once, on
+   page 1 ("informally known as 'the walrus operator'"), which BM25 finds (phase 4).
 3. **Duplicate boilerplate.** Ten chunk texts occur more than once (PEP "Copyright" sections). They
    can fill several top-k slots with the same text; deduplication belongs in context building
    (phase 5).

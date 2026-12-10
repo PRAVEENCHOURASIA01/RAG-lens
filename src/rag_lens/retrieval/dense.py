@@ -39,11 +39,13 @@ class DenseRetriever:
         self.index = index
         self.embedder = embedder
 
-    def retrieve(self, query: str, k: int) -> tuple[list[ScoredChunk], DenseTrace]:
+    def retrieve(
+        self, query: str, k: int, allowed: set[int] | None = None
+    ) -> tuple[list[ScoredChunk], DenseTrace]:
         started = time.perf_counter()
         query_vector = self.embedder.embed_queries([query])[0]
         embedded = time.perf_counter()
-        hits = self.index.search(query_vector, k)
+        hits = self.index.search(query_vector, k, allowed)
         finished = time.perf_counter()
         results = [
             ScoredChunk(chunk=self.chunks[position], score=score, rank=rank)

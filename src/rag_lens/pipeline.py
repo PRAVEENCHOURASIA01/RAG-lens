@@ -1,6 +1,8 @@
 import time
 from dataclasses import dataclass, field
 
+import numpy as np
+
 from rag_lens.chunking.factory import build_chunker
 from rag_lens.chunking.models import Chunk
 from rag_lens.chunking.tokens import RegexTokenizer, Tokenizer
@@ -10,8 +12,12 @@ from rag_lens.embeddings.cache import CachedEmbedder, EmbeddingCache
 from rag_lens.embeddings.sentence_transformer import SentenceTransformerEmbedder
 from rag_lens.ingest.models import Document
 from rag_lens.ingest.store import DocumentStore
+from rag_lens.retrieval.analyzer import Analyzer, AnalyzerSettings
+from rag_lens.retrieval.bm25 import BM25Index
 from rag_lens.retrieval.dense import DenseRetriever, chunk_embedding_text
 from rag_lens.retrieval.factory import build_vector_index
+from rag_lens.retrieval.pipeline import RetrievalPipeline
+from rag_lens.retrieval.rerank import CrossEncoderReranker
 
 
 @dataclass
@@ -61,8 +67,11 @@ def chunk_documents(
     return chunks, chunker.signature
 
 
-def build_indexed_corpus(settings: Settings, model: EmbeddingModel) -> IndexedCorpus:
-    """Ingest, chunk and embed the corpus; unchanged files and texts come from the caches."""
+def build_indexed_corpus(settings: Settings, model: EmbeddingModel | None) -> IndexedCorpus:
+    """Ingest, chunk and embed the corpus; unchanged files and texts come from the caches.
+
+    With no model, chunks are built but not embedded, which is enough for BM25 alone.
+    """
     timings: dict[str, float] = {}
     started = time.perf_counter()
     store = DocumentStore(settings.cache_dir)
@@ -72,6 +81,10 @@ def build_indexed_corpus(settings: Settings, model: EmbeddingModel) -> IndexedCo
     started = time.perf_counter()
     chunks, signature = chunk_documents(settings, documents, model)
     timings["chunk_s"] = time.perf_counter() - started
+    if model is None:
+        return IndexedCorpus(
+            documents, chunks, np.zeros((len(chunks), 0), np.float32), signature, timings
+        )
     started = time.perf_counter()
     include_headings = settings.embedding.include_heading_path
     vectors = model.cached.embed([chunk_embedding_text(c, include_headings) for c in chunks])
@@ -91,3 +104,43 @@ def build_dense_retriever(
 ) -> DenseRetriever:
     index = build_vector_index(settings.retrieval.vector_backend, corpus.vectors)
     return DenseRetriever(corpus.chunks, corpus.vectors, index, model.cached)
+
+
+def build_bm25(settings: Settings, chunks: list[Chunk]) -> BM25Index:
+    retrieval = settings.retrieval
+    analyzer = Analyzer(
+        AnalyzerSettings(
+            split_identifiers=retrieval.bm25_split_identifiers,
+            remove_stopwords=retrieval.bm25_remove_stopwords,
+            stem_plurals=retrieval.bm25_stem_plurals,
+        )
+    )
+    include = settings.embedding.include_heading_path
+    texts = [chunk_embedding_text(chunk, include) for chunk in chunks]
+    return BM25Index(texts, analyzer, k1=retrieval.bm25_k1, b=retrieval.bm25_b)
+
+
+def build_retrieval_pipeline(
+    settings: Settings,
+    corpus: IndexedCorpus,
+    model: EmbeddingModel | None,
+    reranker: CrossEncoderReranker | None = None,
+) -> RetrievalPipeline:
+    """Assemble the retrievers the settings ask for over an indexed corpus."""
+    retriever = settings.retrieval.retriever
+    started = time.perf_counter()
+    bm25 = build_bm25(settings, corpus.chunks) if retriever in {"bm25", "hybrid"} else None
+    corpus.timings["bm25_index_s"] = time.perf_counter() - started
+    dense = None
+    if retriever != "bm25":
+        if model is None:
+            raise ValueError(f"The {retriever} retriever needs the embedding model.")
+        dense = build_dense_retriever(settings, corpus, model)
+    return RetrievalPipeline(
+        settings.retrieval,
+        corpus.chunks,
+        dense,
+        bm25,
+        reranker=reranker if settings.rerank.enabled else None,
+        rerank_top_n=settings.rerank.top_n,
+    )

@@ -67,10 +67,15 @@ class LanceIndex:
     def size(self) -> int:
         return self._rows
 
-    def search(self, query: NDArray[np.float32], k: int) -> Hits:
+    def search(self, query: NDArray[np.float32], k: int, allowed: set[int] | None = None) -> Hits:
+        if allowed is not None and not allowed:
+            return []
         unit_query = normalize_rows(query.reshape(1, -1))[0]
         builder = cast(LanceVectorQueryBuilder, self._table.search(unit_query))
         request = builder.distance_type("cosine").limit(min(k, self._rows))
+        if allowed is not None:
+            positions = ", ".join(str(int(position)) for position in sorted(allowed))
+            request = request.where(f"position IN ({positions})", prefilter=True)
         if self.kind == "hnsw":
             request = request.nprobes(self.nprobes)
             if self.refine_factor:

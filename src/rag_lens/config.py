@@ -56,6 +56,10 @@ class RetrievalSettings(StrictModel):
     rrf_k: int = Field(default=60, gt=0)
     bm25_k1: float = Field(default=1.5, ge=0)
     bm25_b: float = Field(default=0.75, ge=0, le=1)
+    bm25_split_identifiers: bool = True
+    bm25_remove_stopwords: bool = True
+    bm25_stem_plurals: bool = True
+    allowed_source_prefixes: tuple[str, ...] = ()
     multi_query: bool = False
     hyde: bool = False
 
@@ -69,7 +73,10 @@ class RetrievalSettings(StrictModel):
 class RerankSettings(StrictModel):
     enabled: bool = False
     model_name: str = "cross-encoder/ms-marco-MiniLM-L-6-v2"
-    revision: str | None = None
+    revision: str | None = "233902d25c440f23af6f7d6e94d2946bac0bee0a"
+    device: Device = "cpu"
+    top_n: int = Field(default=20, gt=0)
+    batch_size: int = Field(default=16, gt=0)
 
 
 class GenerationSettings(StrictModel):

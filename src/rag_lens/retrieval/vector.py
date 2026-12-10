@@ -17,7 +17,9 @@ class VectorIndex(Protocol):
     @property
     def size(self) -> int: ...
 
-    def search(self, query: NDArray[np.float32], k: int) -> Hits: ...
+    def search(
+        self, query: NDArray[np.float32], k: int, allowed: set[int] | None = None
+    ) -> Hits: ...
 
 
 def cosine_similarity(a: NDArray[np.float32], b: NDArray[np.float32]) -> float:
@@ -54,5 +56,9 @@ class NumpyIndex:
         unit_query = normalize_rows(query.reshape(1, -1))[0]
         return cast(NDArray[np.float32], (self.matrix @ unit_query).astype(np.float32))
 
-    def search(self, query: NDArray[np.float32], k: int) -> Hits:
-        return top_k(self.scores(query), k)
+    def search(self, query: NDArray[np.float32], k: int, allowed: set[int] | None = None) -> Hits:
+        scores = self.scores(query)
+        if allowed is None:
+            return top_k(scores, k)
+        positions = np.array(sorted(allowed), dtype=np.int64)
+        return [(int(positions[i]), score) for i, score in top_k(scores[positions], k)]
