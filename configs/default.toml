@@ -1,0 +1,19 @@
+seed = 13
+
+[chunking]
+strategy = "recursive"
+chunk_size_tokens = 256
+overlap_tokens = 32
+
+[retrieval]
+retriever = "hybrid"
+vector_backend = "numpy"
+candidates_per_retriever = 20
+top_k = 5
+
+[rerank]
+enabled = false
+
+[generation]
+provider = "extractive"
+ollama_model = "gemma4:12b"

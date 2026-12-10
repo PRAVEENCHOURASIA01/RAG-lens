@@ -1,0 +1,3 @@
+[generation]
+provider = "ollama"
+ollama_model = "gemma4:12b"
