@@ -40,10 +40,12 @@ class DenseRetriever:
         self.embedder = embedder
 
     def retrieve(
-        self, query: str, k: int, allowed: set[int] | None = None
+        self, query: str, k: int, allowed: set[int] | None = None, as_document: bool = False
     ) -> tuple[list[ScoredChunk], DenseTrace]:
+        """Embed the query and search. ``as_document`` embeds it like a passage (used by HyDE)."""
         started = time.perf_counter()
-        query_vector = self.embedder.embed_queries([query])[0]
+        embed = self.embedder.embed if as_document else self.embedder.embed_queries
+        query_vector = embed([query])[0]
         embedded = time.perf_counter()
         hits = self.index.search(query_vector, k, allowed)
         finished = time.perf_counter()

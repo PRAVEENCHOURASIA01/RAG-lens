@@ -12,6 +12,7 @@ VectorBackend = Literal["numpy", "lancedb-flat", "lancedb-hnsw"]
 TokenizerKind = Literal["regex", "embedding-model"]
 Device = Literal["cpu", "mps", "cuda"]
 GenerationProvider = Literal["ollama", "extractive"]
+ContextOrder = Literal["rank", "edges", "document"]
 
 
 class CorpusSettings(StrictModel):
@@ -61,6 +62,7 @@ class RetrievalSettings(StrictModel):
     bm25_stem_plurals: bool = True
     allowed_source_prefixes: tuple[str, ...] = ()
     multi_query: bool = False
+    multi_query_count: int = Field(default=3, gt=0, le=10)
     hyde: bool = False
 
     @model_validator(mode="after")
@@ -84,8 +86,15 @@ class GenerationSettings(StrictModel):
     ollama_model: str = "gemma4:12b"
     ollama_url: str = "http://127.0.0.1:11434"
     context_token_budget: int = Field(default=1500, gt=0)
+    context_order: ContextOrder = "rank"
+    overlap_drop_ratio: float = Field(default=0.5, gt=0, le=1)
     temperature: float = Field(default=0.0, ge=0)
-    timeout_seconds: float = Field(default=120.0, gt=0)
+    think: bool = False
+    context_window: int = Field(default=8192, gt=0)
+    max_answer_tokens: int = Field(default=512, gt=0)
+    timeout_seconds: float = Field(default=180.0, gt=0)
+    extractive_max_sentences: int = Field(default=3, gt=0)
+    extractive_min_coverage: float = Field(default=0.5, ge=0, le=1)
 
 
 class Settings(StrictModel):

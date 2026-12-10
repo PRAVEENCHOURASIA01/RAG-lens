@@ -8,6 +8,7 @@ license-files = ["LICENSE"]
 authors = [{ name = "Praveen Chourasia" }]
 requires-python = ">=3.11"
 dependencies = [
+    "httpx>=0.29.0",
     "lancedb>=0.42.1",
     "numpy>=2.4.6",
     "pydantic>=2.12",
@@ -39,7 +40,10 @@ select = ["E", "F", "W", "I", "B", "UP", "SIM", "RUF", "S", "PTH", "C4", "N", "R
 testpaths = ["tests"]
 pythonpath = ["tests"]
 addopts = ["-ra", "--strict-markers", "--strict-config", "--import-mode=importlib"]
-markers = ["model: needs the embedding model downloaded locally; skipped otherwise"]
+markers = [
+    "model: needs the embedding model downloaded locally; skipped otherwise",
+    "ollama: needs a running Ollama server with the configured model; skipped otherwise",
+]
 
 [tool.mypy]
 strict = true

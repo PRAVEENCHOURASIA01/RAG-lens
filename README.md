@@ -9,8 +9,9 @@ model download and no paid API. A local LLM through [Ollama](https://ollama.com)
 
 ## Status
 
-Work is done in phases; see [docs/PLAN.md](docs/PLAN.md). Phases 1 to 4 (setup, ingestion and
-chunking, embeddings and vector search, BM25, fusion and reranking) are in place. Retrieval quality has not been evaluated yet,
+Work is done in phases; see [docs/PLAN.md](docs/PLAN.md). Phases 1 to 5 (setup, ingestion and
+chunking, embeddings and vector search, BM25, fusion and reranking, generation with citations)
+are in place. Retrieval quality has not been evaluated yet,
 so this README reports no quality results.
 
 ## Quick start
@@ -25,11 +26,15 @@ uv run rag-lens search "Which files can the server never read?" --retriever hybr
 uv run rag-lens bench-retrieval
 uv run rag-lens chunk --strategy all
 uv run rag-lens bench-vectors
+uv run rag-lens ask "Which files can the server never read?" --retriever hybrid --rerank
+uv run rag-lens ask "Which files can the server never read?" --provider ollama --show-prompt
 uv run pytest
 ```
 
 `download-models` fetches the embedding model and the reranker once (about 450 MB on disk). Every other command works
-offline. Tests that need the model are skipped when it is not downloaded.
+offline. `--provider ollama` needs [Ollama](https://ollama.com) running with `gemma4:12b` pulled; the
+default `extractive` answerer needs no language model. Tests that need a model or Ollama are skipped
+when it is not available.
 
 ## Corpus
 

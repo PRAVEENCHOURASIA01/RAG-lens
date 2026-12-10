@@ -14,11 +14,13 @@ from rag_lens.ingest.models import Document
 from rag_lens.ingest.store import DocumentStore
 from rag_lens.pipeline import (
     build_indexed_corpus,
+    build_rag_pipeline,
     build_retrieval_pipeline,
     chunk_documents,
     count_truncated,
     load_embedding_model,
 )
+from rag_lens.rag import AnswerTrace
 from rag_lens.retrieval.benchmark import (
     IndexBenchmark,
     benchmark_index,
@@ -65,6 +67,16 @@ def build_parser() -> argparse.ArgumentParser:
     bench_command.add_argument("--k", type=int, default=10)
     bench_command.add_argument("--synthetic", default="10000,100000")
     commands.add_parser("tokens", help="Compare regex and embedding-model token counts.")
+    ask_command = commands.add_parser("ask", help="Answer a question with citations.")
+    ask_command.add_argument("question")
+    ask_command.add_argument("--provider", choices=["ollama", "extractive"], default=None)
+    ask_command.add_argument("--retriever", choices=["dense", "bm25", "hybrid"])
+    ask_command.add_argument("--rerank", action=argparse.BooleanOptionalAction, default=None)
+    ask_command.add_argument("--multi-query", action="store_true")
+    ask_command.add_argument("--hyde", action="store_true")
+    ask_command.add_argument("--order", choices=["rank", "edges", "document"], default=None)
+    ask_command.add_argument("--show-prompt", action="store_true")
+    ask_command.add_argument("--json", action="store_true", help="Print the full trace as JSON.")
     retrieval_bench = commands.add_parser("bench-retrieval", help="Time each retrieval stage.")
     retrieval_bench.add_argument("--queries", type=int, default=50)
     return parser
@@ -320,6 +332,91 @@ def run_tokens(settings: Settings) -> None:
             print(f"| {signature} | {len(chunks)} | {over} | {max(counts)} |")
 
 
+def ask_settings(settings: Settings, options: argparse.Namespace) -> Settings:
+    retrieval: dict[str, object] = {}
+    if options.retriever:
+        retrieval["retriever"] = options.retriever
+    if options.multi_query:
+        retrieval["multi_query"] = True
+    if options.hyde:
+        retrieval["hyde"] = True
+    generation: dict[str, object] = {}
+    if options.provider:
+        generation["provider"] = options.provider
+    if options.order:
+        generation["context_order"] = options.order
+    settings = with_overrides(settings, "retrieval", retrieval)
+    settings = with_overrides(settings, "generation", generation)
+    if options.rerank is not None:
+        settings = with_overrides(settings, "rerank", {"enabled": options.rerank})
+    return settings
+
+
+def highlight(document_text: str, start: int, end: int, margin: int = 60) -> str:
+    before = document_text[max(0, start - margin) : start]
+    after = document_text[end : end + margin]
+    return " ".join(f"...{before}>>>{document_text[start:end]}<<<{after}...".split())
+
+
+def print_answer_trace(trace: AnswerTrace, documents: dict[str, str], show_prompt: bool) -> None:
+    if trace.transforms.variants or trace.transforms.hyde_passage:
+        print(f"query variants: {trace.transforms.variants}")
+        if trace.transforms.hyde_passage:
+            print(f"HyDE passage: {preview(trace.transforms.hyde_passage, 300)}")
+    names = " -> ".join(stage.name for stage in trace.retrieval.stages)
+    print(f"retrieval stages: {names}")
+    context = trace.context
+    print(
+        f"\n== context ({context.token_count}/{context.budget} regex tokens, order={context.order})"
+    )
+    for item in context.chunks:
+        heading = " > ".join(item.chunk.heading_path)
+        print(
+            f"  [{item.label}] retrieval #{item.retrieval_rank} {item.tokens} tok "
+            f"{item.chunk.doc_id} [{heading}]"
+        )
+    for dropped in context.dropped:
+        print(f"  dropped retrieval #{dropped.retrieval_rank}: {dropped.reason}")
+    if show_prompt and trace.prompt:
+        print(f"\n== system prompt\n{trace.prompt.system}\n\n== user prompt\n{trace.prompt.user}")
+    generation = trace.generation
+    print(
+        f"\n== answer ({generation.model}, prompt_tokens={generation.prompt_tokens}, "
+        f"completion_tokens={generation.completion_tokens})\n{generation.text}"
+    )
+    report = trace.citations
+    print(f"\n== citations (refused={report.refused}, invalid={report.invalid_labels})")
+    for citation in report.citations:
+        doc_id, start, end = citation.doc_id, citation.support_start, citation.support_end
+        if not citation.valid or doc_id is None or start is None or end is None:
+            print(f"  [{citation.label}] INVALID: not in the context")
+            continue
+        span = highlight(documents[doc_id], start, end)
+        print(
+            f"  [{citation.label}] {citation.doc_id} chars {citation.support_start}-"
+            f"{citation.support_end} overlap={citation.support_overlap}\n      {span}"
+        )
+    for sentence in report.uncited_sentences:
+        print(f"  UNCITED: {sentence}")
+    print(f"\ntimings ms: {trace.timings_ms}")
+
+
+def run_ask(settings: Settings, options: argparse.Namespace) -> None:
+    settings = ask_settings(settings, options)
+    needs_model = settings.retrieval.retriever != "bm25" or settings.retrieval.hyde
+    model = load_embedding_model(settings) if needs_model else None
+    reranker = CrossEncoderReranker(settings.rerank) if settings.rerank.enabled else None
+    corpus = build_indexed_corpus(settings, model)
+    rag = build_rag_pipeline(settings, corpus, model, reranker)
+    trace = rag.answer(options.question)
+    if options.json:
+        print(trace.model_dump_json(indent=2))
+        return
+    documents = {document.doc_id: document.text for document in corpus.documents}
+    print(f"question: {trace.question}")
+    print_answer_trace(trace, documents, options.show_prompt)
+
+
 RETRIEVAL_VARIANTS = (
     ("dense", False),
     ("bm25", False),
@@ -386,6 +483,8 @@ def main(arguments: list[str] | None = None) -> int:
         run_bench_vectors(settings, options)
     elif options.command == "tokens":
         run_tokens(settings)
+    elif options.command == "ask":
+        run_ask(settings, options)
     elif options.command == "bench-retrieval":
         run_bench_retrieval(settings, options)
     return 0

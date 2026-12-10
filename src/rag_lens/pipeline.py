@@ -10,8 +10,13 @@ from rag_lens.config import Settings
 from rag_lens.embeddings.base import Matrix
 from rag_lens.embeddings.cache import CachedEmbedder, EmbeddingCache
 from rag_lens.embeddings.sentence_transformer import SentenceTransformerEmbedder
+from rag_lens.generation.answerer import Answerer, ExtractiveAnswerer, LlmAnswerer
+from rag_lens.generation.extractive import ExtractiveGenerator
+from rag_lens.generation.ollama import OllamaGenerator
 from rag_lens.ingest.models import Document
 from rag_lens.ingest.store import DocumentStore
+from rag_lens.query.transform import QueryTransformer
+from rag_lens.rag import RagPipeline
 from rag_lens.retrieval.analyzer import Analyzer, AnalyzerSettings
 from rag_lens.retrieval.bm25 import BM25Index
 from rag_lens.retrieval.dense import DenseRetriever, chunk_embedding_text
@@ -106,15 +111,20 @@ def build_dense_retriever(
     return DenseRetriever(corpus.chunks, corpus.vectors, index, model.cached)
 
 
-def build_bm25(settings: Settings, chunks: list[Chunk]) -> BM25Index:
+def build_analyzer(settings: Settings) -> Analyzer:
     retrieval = settings.retrieval
-    analyzer = Analyzer(
+    return Analyzer(
         AnalyzerSettings(
             split_identifiers=retrieval.bm25_split_identifiers,
             remove_stopwords=retrieval.bm25_remove_stopwords,
             stem_plurals=retrieval.bm25_stem_plurals,
         )
     )
+
+
+def build_bm25(settings: Settings, chunks: list[Chunk]) -> BM25Index:
+    retrieval = settings.retrieval
+    analyzer = build_analyzer(settings)
     include = settings.embedding.include_heading_path
     texts = [chunk_embedding_text(chunk, include) for chunk in chunks]
     return BM25Index(texts, analyzer, k1=retrieval.bm25_k1, b=retrieval.bm25_b)
@@ -143,4 +153,37 @@ def build_retrieval_pipeline(
         bm25,
         reranker=reranker if settings.rerank.enabled else None,
         rerank_top_n=settings.rerank.top_n,
+    )
+
+
+def build_answerer(settings: Settings, analyzer: Analyzer) -> Answerer:
+    generation = settings.generation
+    if generation.provider == "ollama":
+        return LlmAnswerer(OllamaGenerator(generation, settings.seed))
+    return ExtractiveAnswerer(
+        ExtractiveGenerator(
+            analyzer, generation.extractive_max_sentences, generation.extractive_min_coverage
+        )
+    )
+
+
+def build_rag_pipeline(
+    settings: Settings,
+    corpus: IndexedCorpus,
+    model: EmbeddingModel | None,
+    reranker: CrossEncoderReranker | None = None,
+) -> RagPipeline:
+    """Retrieval, context building, the chosen answerer and optional query transforms."""
+    analyzer = build_analyzer(settings)
+    needs_llm = settings.retrieval.multi_query or settings.retrieval.hyde
+    transformer = (
+        QueryTransformer(OllamaGenerator(settings.generation, settings.seed)) if needs_llm else None
+    )
+    return RagPipeline(
+        settings,
+        build_retrieval_pipeline(settings, corpus, model, reranker),
+        build_answerer(settings, analyzer),
+        RegexTokenizer(),
+        analyzer,
+        transformer,
     )

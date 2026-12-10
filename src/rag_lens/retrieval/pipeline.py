@@ -1,5 +1,5 @@
 import time
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
 
 from pydantic import Field
 
@@ -29,6 +29,8 @@ class RetrievalTrace(StrictModel):
 
     query: str
     retriever: str
+    variants: list[str] = Field(default_factory=list)
+    hyde_passage: str | None = None
     query_terms: list[str]
     allowed_chunks: int | None
     dense: DenseTrace | None
@@ -73,17 +75,27 @@ class RetrievalPipeline:
         self.rerank_top_n = rerank_top_n
         self.positions = {chunk.chunk_id: position for position, chunk in enumerate(chunks)}
 
-    def retrieve(self, query: str) -> tuple[list[ScoredChunk], RetrievalTrace]:
+    def retrieve(
+        self, query: str, variants: Sequence[str] = (), hyde_passage: str | None = None
+    ) -> tuple[list[ScoredChunk], RetrievalTrace]:
+        """Retrieve for the query, plus any rewritten variants and HyDE passage, then fuse."""
         started = time.perf_counter()
         allowed = allowed_positions(self.chunks, self.settings.allowed_source_prefixes)
         stages: list[StageResult] = []
-        dense_trace = self._run_dense(query, allowed, stages)
-        self._run_bm25(query, allowed, stages)
+        dense_trace = self._run_dense(query, allowed, stages, "dense")
+        self._run_bm25(query, allowed, stages, "bm25")
+        for number, variant in enumerate(variants, start=2):
+            self._run_dense(variant, allowed, stages, f"dense:q{number}")
+            self._run_bm25(variant, allowed, stages, f"bm25:q{number}")
+        if hyde_passage:
+            self._run_dense(hyde_passage, allowed, stages, "dense:hyde", as_document=True)
         candidates = self._combine(stages)
         final, changes = self._run_rerank(query, candidates, stages)
         trace = RetrievalTrace(
             query=query,
             retriever=self.settings.retriever,
+            variants=list(variants),
+            hyde_passage=hyde_passage,
             query_terms=self.bm25.analyzer.analyze(query) if self.bm25 else [],
             allowed_chunks=None if allowed is None else len(allowed),
             dense=dense_trace,
@@ -94,21 +106,27 @@ class RetrievalPipeline:
         return final, trace
 
     def _run_dense(
-        self, query: str, allowed: set[int] | None, stages: list[StageResult]
+        self,
+        query: str,
+        allowed: set[int] | None,
+        stages: list[StageResult],
+        name: str,
+        as_document: bool = False,
     ) -> DenseTrace | None:
-        if self.settings.retriever not in {"dense", "hybrid"}:
+        if self.settings.retriever not in {"dense", "hybrid"} and not as_document:
             return None
         if self.dense is None:
             raise ValueError("Dense retrieval was requested but no dense retriever was built.")
-        results, trace = self.dense.retrieve(query, self.settings.candidates_per_retriever, allowed)
-        stages.append(
-            StageResult(
-                name="dense", results=results, milliseconds=trace.embed_ms + trace.search_ms
-            )
+        results, trace = self.dense.retrieve(
+            query, self.settings.candidates_per_retriever, allowed, as_document
         )
+        milliseconds = trace.embed_ms + trace.search_ms
+        stages.append(StageResult(name=name, results=results, milliseconds=milliseconds))
         return trace
 
-    def _run_bm25(self, query: str, allowed: set[int] | None, stages: list[StageResult]) -> None:
+    def _run_bm25(
+        self, query: str, allowed: set[int] | None, stages: list[StageResult], name: str
+    ) -> None:
         if self.settings.retriever not in {"bm25", "hybrid"}:
             return
         bm25 = self.bm25
@@ -119,7 +137,7 @@ class RetrievalPipeline:
                 self.chunks, bm25.search(query, self.settings.candidates_per_retriever, allowed)
             )
         )
-        stages.append(StageResult(name="bm25", results=results, milliseconds=milliseconds))
+        stages.append(StageResult(name=name, results=results, milliseconds=milliseconds))
 
     def _combine(self, stages: list[StageResult]) -> list[ScoredChunk]:
         if len(stages) == 1:
