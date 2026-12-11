@@ -97,6 +97,16 @@ class GenerationSettings(StrictModel):
     extractive_min_coverage: float = Field(default=0.5, ge=0, le=1)
 
 
+class EvaluationSettings(StrictModel):
+    dataset: Path = Path("eval/golden.toml")
+    runs_dir: Path = Path("runs")
+    cutoffs: tuple[int, ...] = (1, 3, 5)
+    evidence_min_coverage: float = Field(default=0.5, gt=0, le=1)
+    support_threshold: float = Field(default=0.5, gt=0, le=1)
+    judge: bool = False
+    judge_model: str = "gemma4:12b"
+
+
 class Settings(StrictModel):
     """Every tunable choice in the pipeline, validated in one place."""
 
@@ -108,6 +118,7 @@ class Settings(StrictModel):
     retrieval: RetrievalSettings = RetrievalSettings()
     rerank: RerankSettings = RerankSettings()
     generation: GenerationSettings = GenerationSettings()
+    evaluation: EvaluationSettings = EvaluationSettings()
 
 
 def load_settings(path: Path | None = None) -> Settings:

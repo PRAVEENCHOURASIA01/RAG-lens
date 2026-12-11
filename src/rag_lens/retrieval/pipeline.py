@@ -41,6 +41,10 @@ class RetrievalTrace(StrictModel):
     def stage(self, name: str) -> StageResult | None:
         return next((stage for stage in self.stages if stage.name == name), None)
 
+    def final_results(self, top_k: int) -> list[ScoredChunk]:
+        """The ranking the pipeline returned: the last stage, cut to ``top_k``."""
+        return self.stages[-1].results[:top_k] if self.stages else []
+
 
 def to_scored(chunks: list[Chunk], hits: Hits) -> list[ScoredChunk]:
     return [

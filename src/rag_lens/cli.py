@@ -1,6 +1,9 @@
 import argparse
 import statistics
+import sys
 import time
+from collections import Counter
+from datetime import UTC, datetime
 from pathlib import Path
 
 import numpy as np
@@ -9,6 +12,19 @@ from rag_lens.chunking.models import Chunk
 from rag_lens.chunking.stats import ChunkStats, summarize
 from rag_lens.chunking.tokens import RegexTokenizer
 from rag_lens.config import Settings, load_settings
+from rag_lens.evaluation.dataset import ResolvedQuestion, load_dataset, resolve_dataset
+from rag_lens.evaluation.judge import LlmJudge
+from rag_lens.evaluation.retrieval_metrics import is_relevant
+from rag_lens.evaluation.runner import (
+    Evaluator,
+    QuestionResult,
+    run_metadata,
+    write_run,
+)
+from rag_lens.evaluation.runner import (
+    summarize as summarize_run,
+)
+from rag_lens.generation.ollama import OllamaGenerator
 from rag_lens.hardware import detect_hardware
 from rag_lens.ingest.models import Document
 from rag_lens.ingest.store import DocumentStore
@@ -77,6 +93,19 @@ def build_parser() -> argparse.ArgumentParser:
     ask_command.add_argument("--order", choices=["rank", "edges", "document"], default=None)
     ask_command.add_argument("--show-prompt", action="store_true")
     ask_command.add_argument("--json", action="store_true", help="Print the full trace as JSON.")
+    check_command = commands.add_parser("eval-check", help="Validate the golden dataset.")
+    check_command.add_argument("--show", action="store_true", help="List every question.")
+    eval_command = commands.add_parser("eval", help="Run the golden questions and score them.")
+    eval_command.add_argument("--name", default=None, help="Run name; default: config file name.")
+    eval_command.add_argument("--retrieval-only", action="store_true")
+    eval_command.add_argument("--provider", choices=["ollama", "extractive"], default=None)
+    eval_command.add_argument("--retriever", choices=["dense", "bm25", "hybrid"])
+    eval_command.add_argument("--rerank", action=argparse.BooleanOptionalAction, default=None)
+    eval_command.add_argument("--multi-query", action="store_true")
+    eval_command.add_argument("--hyde", action="store_true")
+    eval_command.add_argument("--order", choices=["rank", "edges", "document"], default=None)
+    eval_command.add_argument("--judge", action="store_true", help="Add the optional LLM judge.")
+    eval_command.add_argument("--ids", nargs="+", default=None, help="Only these question ids.")
     retrieval_bench = commands.add_parser("bench-retrieval", help="Time each retrieval stage.")
     retrieval_bench.add_argument("--queries", type=int, default=50)
     return parser
@@ -417,6 +446,110 @@ def run_ask(settings: Settings, options: argparse.Namespace) -> None:
     print_answer_trace(trace, documents, options.show_prompt)
 
 
+def load_golden(settings: Settings, documents: list[Document]) -> list[ResolvedQuestion]:
+    return resolve_dataset(load_dataset(settings.evaluation.dataset), documents)
+
+
+def run_eval_check(settings: Settings, options: argparse.Namespace) -> None:
+    store = DocumentStore(settings.cache_dir)
+    store.ingest(settings.corpus)
+    documents = store.load_all()
+    questions = load_golden(settings, documents)
+    chunks, signature = chunk_documents(settings, documents, None)
+    minimum = settings.evaluation.evidence_min_coverage
+    kinds = Counter(q.question.kind for q in questions)
+    spans = sum(len(q.spans) for q in questions)
+    print(
+        f"{len(questions)} questions, {spans} evidence quotes found: {dict(sorted(kinds.items()))}"
+    )
+    print(f"chunking {signature}: relevant = holds >= {minimum:.0%} of an evidence quote")
+    print("per question: chunks holding each evidence piece (any of its locations)")
+    missing = 0
+    for resolved in questions:
+        pieces = sorted({span.piece for span in resolved.spans})
+        holding = [
+            sum(
+                is_relevant(c, [s for s in resolved.spans if s.piece == piece], minimum)
+                for c in chunks
+            )
+            for piece in pieces
+        ]
+        missing += any(count == 0 for count in holding)
+        if options.show or any(count == 0 for count in holding):
+            flag = "  NO CHUNK HOLDS AN EVIDENCE QUOTE" if 0 in holding else ""
+            print(f"  {resolved.question.id:<26} {resolved.question.kind:<12} {holding}{flag}")
+    print(f"questions with an evidence quote no chunk holds: {missing}")
+
+
+def eval_run_name(options: argparse.Namespace) -> str:
+    if options.name:
+        return str(options.name)
+    return options.config.stem if options.config else "default"
+
+
+def print_progress(result: QuestionResult) -> None:
+    retrieval = result.retrieval
+    hit = f"rr={retrieval.reciprocal_rank:.2f}" if retrieval else "rr=  - "
+    verdict = {None: "    ", True: "PASS", False: "FAIL"}[result.correct]
+    total = result.timings_ms.get("total", result.timings_ms.get("retrieval", 0.0))
+    print(f"  {verdict} {result.id:<26} {result.kind:<12} {hit} {total:>9.0f} ms", flush=True)
+
+
+def print_summary(summary: dict[str, object]) -> None:
+    for section in ("retrieval", "answers", "llm_judge"):
+        values = summary.get(section)
+        if isinstance(values, dict):
+            print(f"\n{section}:")
+            for name, value in values.items():
+                print(f"  {name:<32} {value}")
+    by_kind = summary.get("by_kind")
+    if isinstance(by_kind, dict):
+        print("\nby kind:")
+        for kind, entry in by_kind.items():
+            if not isinstance(entry, dict):
+                continue
+            retrieval = entry.get("retrieval")
+            parts = [f"questions={entry['questions']}"]
+            if isinstance(retrieval, dict):
+                last = max(int(name.split("@")[1]) for name in retrieval if name.startswith("hit@"))
+                parts += [f"hit@{last}={retrieval[f'hit@{last}']}", f"mrr={retrieval['mrr']}"]
+            if "accuracy" in entry:
+                parts.append(f"accuracy={entry['accuracy']}")
+            print(f"  {kind:<14} {' '.join(parts)}")
+    print(f"\nlatency ms: {summary.get('latency_ms')}")
+
+
+def run_eval(settings: Settings, options: argparse.Namespace) -> None:
+    settings = ask_settings(settings, options)
+    if options.judge:
+        settings = with_overrides(settings, "evaluation", {"judge": True})
+    needs_model = settings.retrieval.retriever != "bm25" or settings.retrieval.hyde
+    model = load_embedding_model(settings) if needs_model else None
+    reranker = CrossEncoderReranker(settings.rerank) if settings.rerank.enabled else None
+    corpus = build_indexed_corpus(settings, model)
+    questions = load_golden(settings, corpus.documents)
+    if options.ids:
+        questions = [q for q in questions if q.question.id in set(options.ids)]
+    rag = build_rag_pipeline(settings, corpus, model, reranker)
+    judge = None
+    if settings.evaluation.judge and not options.retrieval_only:
+        judge_settings = settings.generation.model_copy(
+            update={"ollama_model": settings.evaluation.judge_model}
+        )
+        judge = LlmJudge(OllamaGenerator(judge_settings, settings.seed))
+    evaluator = Evaluator(settings, rag, corpus.chunks, judge, options.retrieval_only)
+    command = "rag-lens " + " ".join(sys.argv[1:])
+    metadata = run_metadata(settings, command, options.retrieval_only)
+    print(f"{len(questions)} questions, {len(corpus.chunks)} chunks ({corpus.signature})")
+    results = evaluator.run(questions, print_progress)
+    summary = summarize_run(results, evaluator.cutoffs)
+    stamp = datetime.now(UTC).strftime("%Y%m%d-%H%M%S")
+    directory = settings.evaluation.runs_dir / f"{eval_run_name(options)}-{stamp}"
+    write_run(directory, settings, metadata, results, summary)
+    print_summary(summary)
+    print(f"\nwrote {directory}")
+
+
 RETRIEVAL_VARIANTS = (
     ("dense", False),
     ("bm25", False),
@@ -485,6 +618,10 @@ def main(arguments: list[str] | None = None) -> int:
         run_tokens(settings)
     elif options.command == "ask":
         run_ask(settings, options)
+    elif options.command == "eval-check":
+        run_eval_check(settings, options)
+    elif options.command == "eval":
+        run_eval(settings, options)
     elif options.command == "bench-retrieval":
         run_bench_retrieval(settings, options)
     return 0

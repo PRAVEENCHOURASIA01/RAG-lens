@@ -1,7 +1,9 @@
 import os
 import platform
+import shutil
 import subprocess
 import sys
+from pathlib import Path
 
 from pydantic import BaseModel
 
@@ -49,3 +51,21 @@ def detect_hardware() -> HardwareInfo:
         memory_bytes=_memory_bytes(),
         python_version=sys.version.split()[0],
     )
+
+
+def git_output(root: Path, *arguments: str) -> str | None:
+    """Output of a read-only Git command, or None when Git or the repository is missing."""
+    executable = shutil.which("git")
+    if executable is None:
+        return None
+    try:
+        completed = subprocess.run(
+            [executable, "-C", str(root), *arguments],
+            capture_output=True,
+            text=True,
+            check=True,
+            timeout=10,
+        )
+    except (OSError, subprocess.SubprocessError):
+        return None
+    return completed.stdout.strip()

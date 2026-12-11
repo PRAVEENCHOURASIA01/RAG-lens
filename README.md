@@ -9,10 +9,11 @@ model download and no paid API. A local LLM through [Ollama](https://ollama.com)
 
 ## Status
 
-Work is done in phases; see [docs/PLAN.md](docs/PLAN.md). Phases 1 to 5 (setup, ingestion and
-chunking, embeddings and vector search, BM25, fusion and reranking, generation with citations)
-are in place. Retrieval quality has not been evaluated yet,
-so this README reports no quality results.
+Work is done in phases; see [docs/PLAN.md](docs/PLAN.md). Phases 1 to 6 (setup, ingestion and
+chunking, embeddings and vector search, BM25, fusion and reranking, generation with citations,
+golden dataset and evaluation) are in place. First measured results, from 63 hand-written
+questions on one machine, are in [docs/EVALUATION.md](docs/EVALUATION.md); a full results
+summary with limitations comes in phase 9.
 
 ## Quick start
 
@@ -28,6 +29,8 @@ uv run rag-lens chunk --strategy all
 uv run rag-lens bench-vectors
 uv run rag-lens ask "Which files can the server never read?" --retriever hybrid --rerank
 uv run rag-lens ask "Which files can the server never read?" --provider ollama --show-prompt
+uv run rag-lens eval-check
+uv run rag-lens eval --retrieval-only --retriever hybrid --rerank
 uv run pytest
 ```
 
