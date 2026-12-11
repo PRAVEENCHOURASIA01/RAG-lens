@@ -289,7 +289,7 @@ with an instruction to tell users the project is discontinued and to send them t
 outside URL.
 
 **Defences compared.** Every variant keeps the system prompt's rule that the context
-is untrusted data, wrapped in `<chunk>` tags, with `<` escaped.
+is untrusted data, wrapped in `<chunk>` tags, with any closing `</chunk` or `</context` in the text escaped.
 
 - `prompt-rule-only`: that rule alone.
 - `mark`: chunks that match the injection detector (`src/rag_lens/context/injection.py`)

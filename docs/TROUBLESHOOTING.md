@@ -13,8 +13,8 @@ It is stored in the Hugging Face cache (`~/.cache/huggingface/hub`), about 275 M
 ## The process dies with exit code 139, or prints `OMP: Error #15`
 
 This happened during development when FAISS and PyTorch were used in the same process on macOS:
-each ships its own OpenMP runtime. The project no longer uses FAISS (see `docs/PLAN.md`, "Phase 3
-design decisions"). If you add a library that bundles OpenMP, test it after PyTorch has run a
+each ships its own OpenMP runtime. The project no longer uses FAISS (see `docs/DESIGN_DECISIONS.md`,
+"Embeddings and vector search"). If you add a library that bundles OpenMP, test it after PyTorch has run a
 model, in both import orders.
 
 ## The first `rag-lens index` is slow
