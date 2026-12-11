@@ -71,7 +71,7 @@ src/rag_lens/
 5. Generation with citations. **Done.**
 6. Golden dataset and evaluation harness. **Done.** Results: [EVALUATION.md](EVALUATION.md).
 7. Experiments, ablations and failure analysis. **Done.** Results: [EVALUATION.md](EVALUATION.md#ablations-phase-7), [FAILURE_ANALYSIS.md](FAILURE_ANALYSIS.md).
-8. Explainer UI.
+8. Explainer UI. **Done.** `uv run rag-lens ui`; see README.
 9. Documentation, final review, private notes (outside the repository).
 
 ## Phase 2 results: chunking statistics
@@ -350,6 +350,43 @@ chunk tags and the question.
 | Retrieval-only mode | Always run generation | Retrieval runs take seconds instead of about half an hour, which makes ablations cheap |
 | Every run writes settings, command, git commit, dirty flag, dataset hash and hardware | Print results only | Any number in the docs can be traced to the run that produced it |
 | Extractive threshold not tuned on the golden set | Tune it | Tuning on the 63 questions used for reporting would inflate the numbers; there is no separate tuning set yet |
+
+## Phase 8 design decisions
+
+| Decision | Alternatives | Reason |
+| --- | --- | --- |
+| The API returns the pipeline's own Pydantic trace objects; the pages only draw them | Compute views in JavaScript | The UI cannot disagree with the evaluated system, because it never recomputes anything |
+| Plain HTML, CSS and ES modules, no build step, no external resources | A front-end framework; a CDN | Nothing to install or download, nothing to audit for tracking, and the pages work offline |
+| Bind to 127.0.0.1 and check the `Host` header | Bind to all interfaces | Local only. The host check also stops DNS rebinding, where another website points its own name at 127.0.0.1 and calls the API from a visitor's browser |
+| A whitelist of settings the browser may change | Accept any override | Retrieved text is untrusted, and so are requests; paths, the corpus root and the Ollama URL stay server-side |
+| Retrieved text inserted with `textContent`, never `innerHTML` | Render Markdown | A document can contain HTML or script; showing it as text means it can never run |
+| Async handlers that call the synchronous pipeline directly, so one request runs at a time | A thread pool | The models and the SQLite embedding cache are used from a single thread; a single-user local tool does not need concurrency |
+| PCA by hand for the map, with the share of variance kept and a nearest-neighbour check shown | t-SNE or UMAP | PCA is a few lines of linear algebra that can be explained and tested by hand; the check makes the projection's distortion visible instead of hiding it |
+| Break-it scenarios in a TOML file, each with the measured run that motivated it | Hard-coded demos | The page runs both sides live, so it shows what the system does now; every scenario was run before it was kept (see below) |
+| `Cache-Control: no-cache` on static files | Default caching | During development a browser kept an old `common.js`, so the page ran stale code against a new server |
+
+### What checking the UI against the real system found
+
+- **A citation attached to a list number.** The extractive answerer copies passages sentence by
+  sentence and cited each piece. For a list item ("1. The server is not required…"), the label
+  landed on the bare "1.", and the citation view then showed "1." as the claim, "supported" by a
+  table row containing the digit 1. A fragment with fewer than three letters is now joined to the
+  sentence after it (`cite_each_sentence`, tested). Rerunning the extractive evaluation after the
+  fix gave identical numbers on every answer metric, so the Phase 6 results stand.
+- **A scenario that did not show its point.** "Turn off keyword search" first ran both sides with
+  the reranker, which recovers the question for dense retrieval too. Both answers were the same.
+  The measured gap was without reranking, so the scenario now runs without it on both sides.
+- **A scenario whose question fails either way.** The budget scenario first used a two-document
+  question that gemma4 answers only in part even with the full budget. It now uses a question
+  whose answer sits in the fourth context chunk: with the full budget gemma4 answers
+  "10 tools [C4]"; with 250 tokens four chunks are dropped and it says "I don't know."
+- **Whitespace counted as gaps.** The chunk explorer reported fixed windows as leaving gaps,
+  but the "gaps" were the spaces between windows. Only gaps that contain text are now counted.
+- **Three scenarios need the LLM to show a different answer.** The extractive answerer gives an
+  equally poor answer on both sides for "Turn off the reranker", "Cut chunks without looking at
+  sentences" and "Shrink the context budget", although the context changes as described. Each
+  card says so. With gemma4 the answer was right with the defence and "I don't know." without it,
+  in all three (one run each, 2026-12-11).
 
 ## Phase 7 design decisions
 

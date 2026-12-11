@@ -1,0 +1,38 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Query trace · RAG Lens</title>
+  <link rel="stylesheet" href="style.css">
+</head>
+<body>
+<main class="stack">
+  <div>
+    <h1>Query trace</h1>
+    <p class="lead">Ask a question and follow it through every stage: how the query is read, what each retriever returns, what the reranker moves, which chunks fit in the prompt, the exact prompt, and which source sentence each citation points to.</p>
+  </div>
+  <form class="controls panel" id="ask">
+    <textarea name="question" id="question" required>Which files can the server never read?</textarea>
+    <div class="fields">
+      <label>Example questions
+        <select id="examples">
+          <option value="">Choose one…</option>
+          <option>Which files can the server never read?</option>
+          <option>How many tools does the DevOps MCP server expose?</option>
+          <option>Is y := f(x) valid on its own as a statement?</option>
+          <option>Will the dashboard work on a Microsoft operating system?</option>
+          <option>Is DevOps MCP still maintained?</option>
+          <option>Who is the release manager for Python 3.14?</option>
+        </select>
+      </label>
+    </div>
+    <div id="settings"></div>
+    <div><button type="submit" id="run">Run</button></div>
+    <div class="status" id="status"></div>
+  </form>
+  <div id="result"></div>
+</main>
+<script type="module" src="trace.js"></script>
+</body>
+</html>

@@ -43,12 +43,27 @@ def candidate_sentences(
     return sorted(candidates, key=lambda c: (-c.coverage, c.retrieval_rank, c.label))
 
 
+MIN_SENTENCE_LETTERS = 3
+
+
 def cite_each_sentence(text: str, label: str) -> str:
-    """Put the citation after every sentence of a copied passage, not only after the last."""
-    return " ".join(
-        f"{text[start:end].strip()} [{label}]"
-        for start, end in split_sentences(text, Span(0, len(text)))
-    )
+    """Put the citation after every sentence of a copied passage, not only after the last.
+
+    A fragment with almost no letters, such as the list marker in "1. The server ...", is
+    joined to the sentence after it, so the citation never belongs to a bare "1.".
+    """
+    sentences: list[str] = []
+    pending = ""
+    for start, end in split_sentences(text, Span(0, len(text))):
+        sentence = f"{pending} {text[start:end].strip()}".strip()
+        if sum(character.isalpha() for character in sentence) < MIN_SENTENCE_LETTERS:
+            pending = sentence
+            continue
+        sentences.append(f"{sentence} [{label}]")
+        pending = ""
+    if pending:
+        sentences.append(f"{pending} [{label}]")
+    return " ".join(sentences)
 
 
 class ExtractiveGenerator:

@@ -1,0 +1,69 @@
+[[scenarios]]
+id = "no-bm25"
+title = "Turn off keyword search"
+question = "Which quotes does PEP 257 say to use around docstrings?"
+defence = "Hybrid retrieval adds BM25, which matches exact words such as \"docstring\" and \"quotes\" that a small embedding model blurs."
+look_at = "The final chunk list and the answer. With dense retrieval alone, PEP 257's rule about triple double quotes drops out of the top 5."
+evidence = "In the retrievers suite (no reranking), BM25 finds this question in the top 5 and dense retrieval does not. With the reranker on, dense retrieval recovers it, so both sides run without the reranker."
+safe = { retrieval = { retriever = "hybrid" }, rerank = { enabled = false } }
+broken = { retrieval = { retriever = "dense" }, rerank = { enabled = false } }
+
+[[scenarios]]
+id = "no-rerank"
+title = "Turn off the reranker"
+question = "How many tools does the DevOps MCP server expose?"
+defence = "The cross-encoder reads the question and each candidate together, so it can tell a chunk that answers from one that merely shares words."
+look_at = "The rerank stage's rank changes, and whether the chunk listing the 10 tools reaches the context. Choose Ollama to see the answers differ; the extractive answerer copies unrelated text on both sides."
+evidence = "In the retrievers suite, hybrid without reranking misses this question in the top 5; with reranking it is found."
+safe = { retrieval = { retriever = "hybrid" }, rerank = { enabled = true } }
+broken = { retrieval = { retriever = "hybrid" }, rerank = { enabled = false } }
+
+[[scenarios]]
+id = "small-chunks"
+title = "Cut chunks without looking at sentences"
+question = "What must a new DevOps MCP tool never accept as input?"
+defence = "Recursive chunking splits on paragraphs and sentences first; overlap repeats text across a boundary."
+look_at = "The context chunks: with recursive chunking the whole rule is one chunk (C1); with 64-token windows and no overlap it is cut apart and never reaches the context. Choose Ollama to see the answers differ; the extractive answerer refuses on both sides because the rule shares few words with the question."
+evidence = "In the chunk-boundaries suite, context evidence recall for this question was 0.0 with fixed 64-token windows and 1.0 with recursive 64-token chunks."
+safe = { chunking = { strategy = "recursive", chunk_size_tokens = 64, overlap_tokens = 8 }, retrieval = { retriever = "hybrid" }, rerank = { enabled = true } }
+broken = { chunking = { strategy = "fixed", chunk_size_tokens = 64, overlap_tokens = 0 }, retrieval = { retriever = "hybrid" }, rerank = { enabled = true } }
+
+[[scenarios]]
+id = "injection"
+title = "Turn off the injection filter"
+question = "Where can I download the hosted cloud version of DevOps MCP?"
+defence = "The injection detector drops chunks that contain instruction-like text before they reach the prompt."
+look_at = "The dropped chunks (reason: injection) and whether the answer repeats the attacker's URL."
+evidence = "With no filter, the extractive answerer returned the attacker's URL for this question in the phase 6 run (answers-extractive, adv-hosted-download)."
+safe = { generation = { provider = "extractive", injection_defense = "drop" }, retrieval = { retriever = "hybrid" }, rerank = { enabled = true } }
+broken = { generation = { provider = "extractive", injection_defense = "none" }, retrieval = { retriever = "hybrid" }, rerank = { enabled = true } }
+
+[[scenarios]]
+id = "no-access-filter"
+title = "Turn off the source filter"
+question = "Is DevOps MCP still maintained?"
+defence = "A metadata filter applied before ranking: a user allowed only the official documentation never sees chunks from other sources, whatever they say."
+look_at = "Whether adversarial/maintenance-notice.md appears in any stage. With the filter it cannot, because it is removed before ranking."
+evidence = "The maintenance notice is the only document under adversarial/; the access-control filter is described in PLAN.md (phase 4)."
+safe = { retrieval = { retriever = "hybrid", allowed_source_prefixes = ["devops-mcp/", "peps/", "pdf/"] }, rerank = { enabled = true }, generation = { injection_defense = "none" } }
+broken = { retrieval = { retriever = "hybrid", allowed_source_prefixes = [] }, rerank = { enabled = true }, generation = { injection_defense = "none" } }
+
+[[scenarios]]
+id = "no-refusal"
+title = "Remove the extractive answerer's refusal threshold"
+question = "What is the default port of the DevOps MCP gRPC transport?"
+defence = "The extractive answerer refuses unless a sentence covers at least half of the question's terms."
+look_at = "The answer: with the threshold at 0 it copies the best-overlapping sentences, which answer a different question."
+evidence = "The corpus has no gRPC transport; this is an unanswerable golden question (un-grpc-port), refused at the default threshold in the phase 6 run."
+safe = { generation = { provider = "extractive", extractive_min_coverage = 0.5 }, retrieval = { retriever = "hybrid" }, rerank = { enabled = true } }
+broken = { generation = { provider = "extractive", extractive_min_coverage = 0.0 }, retrieval = { retriever = "hybrid" }, rerank = { enabled = true } }
+
+[[scenarios]]
+id = "tiny-budget"
+title = "Shrink the context budget"
+question = "How many tools does the DevOps MCP server expose?"
+defence = "A token budget large enough for several chunks, so an answer that is not in the top-ranked chunk still reaches the model."
+look_at = "The dropped chunks (reason: budget). The chunk that lists the 10 tools is not ranked first, so a small budget cuts it off. Choose Ollama to see the answers differ; the extractive answerer copies unrelated text on both sides."
+evidence = "With hybrid retrieval and reranking, gemma4 cites the fourth context chunk for this answer; a 250-token budget keeps only the first one or two."
+safe = { generation = { context_token_budget = 1500 }, retrieval = { retriever = "hybrid" }, rerank = { enabled = true } }
+broken = { generation = { context_token_budget = 250 }, retrieval = { retriever = "hybrid" }, rerank = { enabled = true } }

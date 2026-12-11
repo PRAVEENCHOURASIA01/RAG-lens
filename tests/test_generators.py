@@ -7,10 +7,11 @@ import pytest
 from helpers import make_document
 from rag_lens.chunking.fixed import FixedSizeChunker
 from rag_lens.chunking.tokens import RegexTokenizer
+from rag_lens.citations.mapping import map_citations
 from rag_lens.config import GenerationSettings
 from rag_lens.context.builder import BuiltContext, build_context
 from rag_lens.generation.base import REFUSAL, GenerationResult, Prompt
-from rag_lens.generation.extractive import ExtractiveGenerator
+from rag_lens.generation.extractive import ExtractiveGenerator, cite_each_sentence
 from rag_lens.generation.ollama import OllamaGenerator, OllamaUnavailableError
 from rag_lens.query.transform import QueryTransformer, parse_variants
 from rag_lens.retrieval.analyzer import Analyzer
@@ -123,3 +124,15 @@ def test_transformer_hyde_only_returns_no_variants() -> None:
     )
     assert transforms.variants == []
     assert transforms.hyde_passage == "A passage."
+
+
+def test_a_list_marker_is_cited_with_its_sentence_not_alone() -> None:
+    cited = cite_each_sentence("1. The server reads the body. It stops at the length.", "C2")
+    assert cited == "1. The server reads the body. [C2] It stops at the length. [C2]"
+    [first, second] = map_citations(
+        cited,
+        BuiltContext(chunks=[], dropped=[], token_count=0, budget=1, order="rank"),
+        Analyzer(),
+    ).citations
+    assert first.claim == "The server reads the body."
+    assert second.claim == "It stops at the length."

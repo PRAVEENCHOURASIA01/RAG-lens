@@ -1,0 +1,24 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Experiments · RAG Lens</title>
+  <link rel="stylesheet" href="style.css">
+</head>
+<body>
+<main class="stack">
+  <div>
+    <h1>Experiments</h1>
+    <p class="lead">Results read straight from the <code>runs/</code> folder on this machine. Nothing here is typed in by hand: if a run is not on disk, it is not shown. Each table compares variants on the same questions; the last column is a paired exact McNemar test against the first row.</p>
+  </div>
+  <div class="status" id="status"></div>
+  <div id="suites" class="stack"></div>
+  <section class="panel">
+    <h2 style="margin-top:0">Single evaluation runs</h2>
+    <div id="runs"></div>
+  </section>
+</main>
+<script type="module" src="experiments.js"></script>
+</body>
+</html>

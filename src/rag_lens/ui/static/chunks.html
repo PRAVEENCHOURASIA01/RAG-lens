@@ -1,0 +1,25 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Chunk explorer · RAG Lens</title>
+  <link rel="stylesheet" href="style.css">
+</head>
+<body>
+<main class="stack">
+  <div>
+    <h1>Chunk explorer</h1>
+    <p class="lead">Pick a document and two chunking settings. Each chunk is shaded in alternating colours; amber text sits in two chunks at once (overlap), red text sits in none (a gap). Numbered tags mark where each chunk starts.</p>
+  </div>
+  <div class="panel stack">
+    <div class="fields"><label>Document <select id="doc"></select></label></div>
+    <div class="two" id="configs"></div>
+    <div><button id="run" type="button">Show chunks</button></div>
+    <div class="status" id="status"></div>
+  </div>
+  <div class="two" id="views"></div>
+</main>
+<script type="module" src="chunks.js"></script>
+</body>
+</html>

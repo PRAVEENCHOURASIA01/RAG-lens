@@ -1,0 +1,31 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Embedding map · RAG Lens</title>
+  <link rel="stylesheet" href="style.css">
+</head>
+<body>
+<main class="stack">
+  <div>
+    <h1>Embedding map</h1>
+    <p class="lead">Every chunk is a point in 384 dimensions. This page squashes them to two with principal component analysis (PCA, written by hand in <code>ui/projection.py</code>) so you can see which documents cluster. Add a question to see where it lands and which chunks are really closest to it.</p>
+  </div>
+  <form class="panel controls" id="form">
+    <div class="fields">
+      <label style="flex:1">Question <input type="text" id="question" style="width:100%" value="How do I stop the AI from reading files outside my project?"></label>
+      <label class="check"><input type="checkbox" id="headings"> Heading path in embeddings</label>
+      <button type="submit" id="run">Place question</button>
+    </div>
+    <div class="status" id="status"></div>
+  </form>
+  <section class="panel stack">
+    <div class="legend" id="legend"></div>
+    <div class="map-wrap"><canvas class="map" id="map"></canvas><div class="tooltip" id="tip"></div></div>
+    <div id="explain" class="stack"></div>
+  </section>
+</main>
+<script type="module" src="map.js"></script>
+</body>
+</html>

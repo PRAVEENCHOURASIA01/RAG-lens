@@ -122,6 +122,9 @@ def build_parser() -> argparse.ArgumentParser:
     experiment_command.add_argument("suite", type=Path, help="Suite TOML file.")
     retrieval_bench = commands.add_parser("bench-retrieval", help="Time each retrieval stage.")
     retrieval_bench.add_argument("--queries", type=int, default=50)
+    ui_command = commands.add_parser("ui", help="Start the explainer UI on 127.0.0.1.")
+    ui_command.add_argument("--port", type=int, default=8700)
+    ui_command.add_argument("--scenarios", type=Path, default=Path("configs/break-it.toml"))
     return parser
 
 
@@ -676,6 +679,20 @@ def run_download(settings: Settings) -> None:
     print(f"ready: {reranker.name}")
 
 
+def run_ui(settings: Settings, options: argparse.Namespace) -> None:
+    import uvicorn
+
+    from rag_lens.ui.app import create_app
+    from rag_lens.ui.scenarios import load_scenarios
+    from rag_lens.ui.workbench import Workbench
+
+    app = create_app(
+        Workbench(settings), settings.evaluation.runs_dir, load_scenarios(options.scenarios)
+    )
+    print(f"RAG Lens UI on http://127.0.0.1:{options.port}/ (local only; Ctrl+C to stop)")
+    uvicorn.run(app, host="127.0.0.1", port=options.port, log_level="warning")
+
+
 def main(arguments: list[str] | None = None) -> int:
     """Entry point for the rag-lens command."""
     options = build_parser().parse_args(arguments)
@@ -710,4 +727,6 @@ def main(arguments: list[str] | None = None) -> int:
         run_experiment(settings, options)
     elif options.command == "bench-retrieval":
         run_bench_retrieval(settings, options)
+    elif options.command == "ui":
+        run_ui(settings, options)
     return 0

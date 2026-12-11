@@ -8,6 +8,7 @@ license-files = ["LICENSE"]
 authors = [{ name = "Praveen Chourasia" }]
 requires-python = ">=3.11"
 dependencies = [
+    "fastapi>=0.120",
     "httpx>=0.29.0",
     "lancedb>=0.42.1",
     "numpy>=2.4.6",
@@ -15,6 +16,7 @@ dependencies = [
     "pypdf>=7.3.1",
     "sentence-transformers>=6.3.0",
     "torch>=2.15",
+    "uvicorn>=0.38",
 ]
 
 [project.scripts]

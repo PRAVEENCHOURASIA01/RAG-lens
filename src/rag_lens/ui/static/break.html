@@ -1,0 +1,31 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Break it · RAG Lens</title>
+  <link rel="stylesheet" href="style.css">
+</head>
+<body>
+<main class="stack">
+  <div>
+    <h1>Break it</h1>
+    <p class="lead">Each card removes one defence and asks the same question twice: once with the defence, once without. Both runs happen live on this machine, so what you see is what the system does now, not a recorded demo. The scenarios live in <code>configs/break-it.toml</code>.</p>
+  </div>
+  <div class="scenario-list" id="list"></div>
+  <div class="panel fields">
+    <label>Answerer for both runs
+      <select id="provider">
+        <option value="">As the scenario sets it (extractive by default)</option>
+        <option value="ollama">Ollama (local LLM, slower)</option>
+      </select>
+    </label>
+    <button id="run" type="button" disabled>Run both</button>
+    <span class="status" id="status"></span>
+  </div>
+  <div id="about"></div>
+  <div class="two" id="sides"></div>
+</main>
+<script type="module" src="break.js"></script>
+</body>
+</html>
