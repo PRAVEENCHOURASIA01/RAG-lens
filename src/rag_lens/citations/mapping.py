@@ -45,6 +45,15 @@ class CitationReport(StrictModel):
         return list(dict.fromkeys(c.label for c in self.citations if c.valid))
 
 
+def labels_in(text: str) -> list[str]:
+    """Every chunk label cited in ``text``, in order, including grouped ones like ``[C1, C20]``."""
+    return [
+        normalize_label(raw)
+        for group in CITATION_GROUP.finditer(text)
+        for raw in LABEL.findall(group.group(1))
+    ]
+
+
 def normalize_label(raw: str) -> str:
     return raw.upper()
 

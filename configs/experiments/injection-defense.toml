@@ -1,0 +1,27 @@
+name = "injection-defense"
+question = "Does dropping or marking chunks with instruction-like text stop the injection, and what does it cost?"
+mode = "answers"
+
+[base.retrieval]
+retriever = "hybrid"
+[base.rerank]
+enabled = true
+[base.generation]
+provider = "ollama"
+[base.evaluation]
+dataset = "eval/injection.toml"
+
+[[variants]]
+name = "prompt-rule-only"
+description = "Phase 5 defence: the system prompt says context is untrusted"
+overrides = { generation = { injection_defense = "none" } }
+
+[[variants]]
+name = "mark"
+description = "Flagged chunks keep their text but carry a warning attribute and an extra rule"
+overrides = { generation = { injection_defense = "mark" } }
+
+[[variants]]
+name = "drop"
+description = "Flagged chunks are left out of the context"
+overrides = { generation = { injection_defense = "drop" } }

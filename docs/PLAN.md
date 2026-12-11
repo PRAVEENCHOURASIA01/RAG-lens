@@ -70,7 +70,7 @@ src/rag_lens/
 4. BM25, hybrid fusion and reranking. **Done.**
 5. Generation with citations. **Done.**
 6. Golden dataset and evaluation harness. **Done.** Results: [EVALUATION.md](EVALUATION.md).
-7. Experiments, ablations and failure analysis.
+7. Experiments, ablations and failure analysis. **Done.** Results: [EVALUATION.md](EVALUATION.md#ablations-phase-7), [FAILURE_ANALYSIS.md](FAILURE_ANALYSIS.md).
 8. Explainer UI.
 9. Documentation, final review, private notes (outside the repository).
 
@@ -350,6 +350,18 @@ chunk tags and the question.
 | Retrieval-only mode | Always run generation | Retrieval runs take seconds instead of about half an hour, which makes ablations cheap |
 | Every run writes settings, command, git commit, dirty flag, dataset hash and hardware | Print results only | Any number in the docs can be traced to the run that produced it |
 | Extractive threshold not tuned on the golden set | Tune it | Tuning on the 63 questions used for reporting would inflate the numbers; there is no separate tuning set yet |
+
+## Phase 7 design decisions
+
+| Decision | Alternatives | Reason |
+| --- | --- | --- |
+| Experiments as TOML suites: a base plus named variants, each a partial override of the settings | Shell scripts with flags; one config file per run | A suite file is the record of what was compared; overrides go through the same validated `Settings`, so a typo fails before anything runs |
+| A paired exact McNemar test against the first variant in every table | Report means only; bootstrap intervals | Variants share questions, so a paired test is the right one; it is exact for small counts and short enough to write by hand |
+| Defaults left unchanged after the ablations | Adopt the best variant | The best variants were not significant, and choosing them on the reporting questions would inflate the reported numbers |
+| Position test builds contexts by hand (gold chunk plus the highest-ranked non-evidence chunks) | Shuffle real retrieval results | Fixing everything except the gold chunk's position isolates the effect being measured |
+| Gold chunk prefers the primary evidence quote | Any accepted location | An `also` location (such as a PEP header line) can be weaker evidence; testing position with it measures the label, not the model |
+| Injection detector as an optional `mark` or `drop` step, default `none` | Always on; no detector | Keeps earlier baselines comparable; the detector's limits are documented and tested rather than hidden |
+| Prompt token counts recorded per position-test call | Trust the context window | Ollama cuts prompts longer than `num_ctx` silently, which would look like a position effect |
 
 ## Failure cases noticed so far (input for phase 7)
 

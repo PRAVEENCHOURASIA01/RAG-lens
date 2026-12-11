@@ -1,0 +1,28 @@
+name = "bm25-analyzer"
+question = "Which BM25 analyzer steps matter on this corpus?"
+mode = "retrieval"
+
+[base.retrieval]
+retriever = "bm25"
+[base.rerank]
+enabled = false
+
+[[variants]]
+name = "all-steps"
+description = "Identifier splitting, stopword removal and plural stemming (default)"
+
+[[variants]]
+name = "no-identifier-split"
+overrides = { retrieval = { bm25_split_identifiers = false } }
+
+[[variants]]
+name = "keep-stopwords"
+overrides = { retrieval = { bm25_remove_stopwords = false } }
+
+[[variants]]
+name = "no-stemming"
+overrides = { retrieval = { bm25_stem_plurals = false } }
+
+[[variants]]
+name = "no-steps"
+overrides = { retrieval = { bm25_split_identifiers = false, bm25_remove_stopwords = false, bm25_stem_plurals = false } }

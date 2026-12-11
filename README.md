@@ -9,11 +9,12 @@ model download and no paid API. A local LLM through [Ollama](https://ollama.com)
 
 ## Status
 
-Work is done in phases; see [docs/PLAN.md](docs/PLAN.md). Phases 1 to 6 (setup, ingestion and
+Work is done in phases; see [docs/PLAN.md](docs/PLAN.md). Phases 1 to 7 (setup, ingestion and
 chunking, embeddings and vector search, BM25, fusion and reranking, generation with citations,
-golden dataset and evaluation) are in place. First measured results, from 63 hand-written
-questions on one machine, are in [docs/EVALUATION.md](docs/EVALUATION.md); a full results
-summary with limitations comes in phase 9.
+golden dataset and evaluation, experiments and failure analysis) are in place. Measured results,
+from 63 hand-written questions on one machine, are in [docs/EVALUATION.md](docs/EVALUATION.md)
+and [docs/FAILURE_ANALYSIS.md](docs/FAILURE_ANALYSIS.md); a full results summary with
+limitations comes in phase 9.
 
 ## Quick start
 
@@ -31,6 +32,8 @@ uv run rag-lens ask "Which files can the server never read?" --retriever hybrid 
 uv run rag-lens ask "Which files can the server never read?" --provider ollama --show-prompt
 uv run rag-lens eval-check
 uv run rag-lens eval --retrieval-only --retriever hybrid --rerank
+uv run rag-lens experiment configs/experiments/retrievers.toml
+uv run rag-lens position-test --limit 5
 uv run pytest
 ```
 

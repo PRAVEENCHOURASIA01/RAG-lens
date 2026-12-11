@@ -13,6 +13,7 @@ TokenizerKind = Literal["regex", "embedding-model"]
 Device = Literal["cpu", "mps", "cuda"]
 GenerationProvider = Literal["ollama", "extractive"]
 ContextOrder = Literal["rank", "edges", "document"]
+InjectionDefense = Literal["none", "drop", "mark"]
 
 
 class CorpusSettings(StrictModel):
@@ -87,6 +88,7 @@ class GenerationSettings(StrictModel):
     ollama_url: str = "http://127.0.0.1:11434"
     context_token_budget: int = Field(default=1500, gt=0)
     context_order: ContextOrder = "rank"
+    injection_defense: InjectionDefense = "none"
     overlap_drop_ratio: float = Field(default=0.5, gt=0, le=1)
     temperature: float = Field(default=0.0, ge=0)
     think: bool = False

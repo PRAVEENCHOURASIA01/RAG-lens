@@ -1,0 +1,28 @@
+name = "chunking-strategy"
+question = "Which chunking strategy retrieves the golden evidence best at the same target size?"
+mode = "retrieval"
+
+[base.retrieval]
+retriever = "hybrid"
+[base.rerank]
+enabled = false
+
+[[variants]]
+name = "fixed"
+description = "Fixed 256-token windows with 32 tokens of overlap"
+overrides = { chunking = { strategy = "fixed" } }
+
+[[variants]]
+name = "recursive"
+description = "Split by sections, then blocks, sentences and lines (default)"
+overrides = { chunking = { strategy = "recursive" } }
+
+[[variants]]
+name = "sentence"
+description = "Whole sentences packed up to 256 tokens"
+overrides = { chunking = { strategy = "sentence" } }
+
+[[variants]]
+name = "semantic"
+description = "Break where adjacent sentence embeddings differ most (90th percentile)"
+overrides = { chunking = { strategy = "semantic" } }

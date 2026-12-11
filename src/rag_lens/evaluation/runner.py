@@ -133,12 +133,16 @@ class Evaluator:
         }
         top_k = self.settings.retrieval.top_k
         if self.retrieval_only:
-            results, retrieval_trace = self.rag.retrieval.retrieve(question.question)
+            transforms = self.rag.transform(question.question)
+            results, retrieval_trace = self.rag.retrieval.retrieve(
+                question.question, transforms.variants, transforms.hyde_passage
+            )
             ranked = [item.chunk for item in results]
+            timings = {"retrieval": round(retrieval_trace.total_milliseconds, 2)}
+            if transforms.milliseconds:
+                timings["transform"] = round(transforms.milliseconds, 2)
             return QuestionResult(
-                **base,
-                retrieval=self._retrieval(resolved, ranked),
-                timings_ms={"retrieval": round(retrieval_trace.total_milliseconds, 2)},
+                **base, retrieval=self._retrieval(resolved, ranked), timings_ms=timings
             )
         trace = self.rag.answer(question.question)
         ranked = [item.chunk for item in trace.retrieval.final_results(top_k)]
@@ -326,3 +330,14 @@ def write_run(
     (directory / "summary.json").write_text(json.dumps(summary, indent=2) + "\n")
     lines = [result.model_dump_json() for result in results]
     (directory / "results.jsonl").write_text("\n".join(lines) + "\n")
+
+
+def question_success(results: Sequence[QuestionResult], k: int) -> dict[str, bool]:
+    """Per question: a correct answer when answers were generated, else a hit in the top k."""
+    success: dict[str, bool] = {}
+    for result in results:
+        if result.answer is not None:
+            success[result.id] = bool(result.correct)
+        elif result.retrieval is not None and k in result.retrieval.hit:
+            success[result.id] = result.retrieval.hit[k] == 1.0
+    return success

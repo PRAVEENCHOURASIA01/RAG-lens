@@ -1,0 +1,25 @@
+name = "query-transforms"
+question = "Do LLM query rewrites (multi-query) or a hypothetical answer (HyDE) improve retrieval, and at what cost?"
+mode = "retrieval"
+
+[base.retrieval]
+retriever = "hybrid"
+[base.rerank]
+enabled = true
+
+[[variants]]
+name = "original-query"
+
+[[variants]]
+name = "multi-query"
+description = "Three LLM rewrites, each searched with dense and BM25, fused with the original"
+overrides = { retrieval = { multi_query = true } }
+
+[[variants]]
+name = "hyde"
+description = "An LLM-written hypothetical passage, embedded as a document and fused"
+overrides = { retrieval = { hyde = true } }
+
+[[variants]]
+name = "multi-query-and-hyde"
+overrides = { retrieval = { multi_query = true, hyde = true } }

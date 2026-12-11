@@ -1,0 +1,25 @@
+name = "chunk-size"
+question = "How does the recursive chunk size change retrieval? Overlap is kept at one eighth of the size."
+mode = "retrieval"
+
+[base.retrieval]
+retriever = "hybrid"
+[base.rerank]
+enabled = false
+
+[[variants]]
+name = "size-128"
+overrides = { chunking = { chunk_size_tokens = 128, overlap_tokens = 16 } }
+
+[[variants]]
+name = "size-256"
+overrides = { chunking = { chunk_size_tokens = 256, overlap_tokens = 32 } }
+
+[[variants]]
+name = "size-384"
+overrides = { chunking = { chunk_size_tokens = 384, overlap_tokens = 48 } }
+
+[[variants]]
+name = "size-512-model-tokens"
+description = "Sized with the embedding model's own tokenizer so no chunk is truncated"
+overrides = { chunking = { chunk_size_tokens = 500, overlap_tokens = 62, tokenizer = "embedding-model" } }

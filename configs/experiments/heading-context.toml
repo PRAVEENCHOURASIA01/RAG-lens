@@ -1,0 +1,22 @@
+name = "heading-context"
+question = "Does prefixing each chunk's heading path before embedding help dense retrieval?"
+mode = "retrieval"
+
+[base.rerank]
+enabled = false
+
+[[variants]]
+name = "dense-text-only"
+overrides = { retrieval = { retriever = "dense" }, embedding = { include_heading_path = false } }
+
+[[variants]]
+name = "dense-with-headings"
+overrides = { retrieval = { retriever = "dense" }, embedding = { include_heading_path = true } }
+
+[[variants]]
+name = "hybrid-text-only"
+overrides = { retrieval = { retriever = "hybrid" }, embedding = { include_heading_path = false } }
+
+[[variants]]
+name = "hybrid-with-headings"
+overrides = { retrieval = { retriever = "hybrid" }, embedding = { include_heading_path = true } }

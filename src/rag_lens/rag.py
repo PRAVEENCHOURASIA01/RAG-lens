@@ -44,7 +44,8 @@ class RagPipeline:
         self.analyzer = analyzer
         self.transformer = transformer
 
-    def _transforms(self, question: str) -> QueryTransforms:
+    def transform(self, question: str) -> QueryTransforms:
+        """Multi-query variants and a HyDE passage, when enabled; empty otherwise."""
         options = self.settings.retrieval
         if not (options.multi_query or options.hyde):
             return QueryTransforms()
@@ -57,7 +58,7 @@ class RagPipeline:
     def answer(self, question: str) -> AnswerTrace:
         timings: dict[str, float] = {}
         started = time.perf_counter()
-        transforms = self._transforms(question)
+        transforms = self.transform(question)
         timings["transform"] = transforms.milliseconds
         results, retrieval = self.retrieval.retrieve(
             question, transforms.variants, transforms.hyde_passage
@@ -71,6 +72,7 @@ class RagPipeline:
             generation_settings.context_token_budget,
             generation_settings.context_order,
             generation_settings.overlap_drop_ratio,
+            generation_settings.injection_defense,
         )
         timings["context"] = (time.perf_counter() - step) * 1000
         generation, prompt = self.answerer.answer(question, context)

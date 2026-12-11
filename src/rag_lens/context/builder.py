@@ -1,14 +1,17 @@
 import re
 from typing import Literal
 
+from pydantic import Field
+
 from rag_lens.chunking.models import Chunk
 from rag_lens.chunking.tokens import Tokenizer
-from rag_lens.config import ContextOrder
+from rag_lens.config import ContextOrder, InjectionDefense
+from rag_lens.context.injection import injection_signals
 from rag_lens.retrieval.models import ScoredChunk
 from rag_lens.schema import StrictModel
 
 WHITESPACE = re.compile(r"\s+")
-DropReason = Literal["duplicate", "overlap", "budget"]
+DropReason = Literal["duplicate", "overlap", "budget", "injection"]
 
 
 class ContextChunk(StrictModel):
@@ -18,6 +21,7 @@ class ContextChunk(StrictModel):
     chunk: Chunk
     retrieval_rank: int
     tokens: int
+    flags: list[str] = Field(default_factory=list)
 
 
 class DroppedChunk(StrictModel):
@@ -70,6 +74,7 @@ def build_context(
     budget: int,
     order: ContextOrder = "rank",
     overlap_drop_ratio: float = 0.5,
+    injection_defense: InjectionDefense = "none",
 ) -> BuiltContext:
     """Deduplicate, fit into the token budget in rank order, then order and label the chunks.
 
@@ -77,13 +82,20 @@ def build_context(
     chosen, if more than ``overlap_drop_ratio`` of it is covered by a chosen chunk from the
     same document (overlapping windows), or if it does not fit in what is left of the budget.
     Smaller later chunks may still fit after a large one is skipped.
+
+    ``injection_defense`` acts on chunks with instruction-like text: ``drop`` leaves them out,
+    ``mark`` keeps them with their signals recorded so the prompt can label them.
     """
     chosen: list[tuple[ScoredChunk, int]] = []
     dropped: list[DroppedChunk] = []
     seen_texts: set[str] = set()
     used = 0
+    flags: dict[str, list[str]] = {}
     for result in results:
         reason = _drop_reason(result, chosen, seen_texts, overlap_drop_ratio)
+        signals = injection_signals(result.chunk.text) if injection_defense != "none" else []
+        if reason is None and signals and injection_defense == "drop":
+            reason = "injection"
         tokens = len(tokenizer.tokenize(result.chunk.text))
         if reason is None and used + tokens > budget:
             reason = "budget"
@@ -95,6 +107,7 @@ def build_context(
             )
             continue
         chosen.append((result, tokens))
+        flags[result.chunk.chunk_id] = signals
         seen_texts.add(WHITESPACE.sub(" ", result.chunk.text).strip())
         used += tokens
     tokens_by_id = {result.chunk.chunk_id: tokens for result, tokens in chosen}
@@ -106,6 +119,7 @@ def build_context(
                 chunk=result.chunk,
                 retrieval_rank=result.rank,
                 tokens=tokens_by_id[result.chunk.chunk_id],
+                flags=flags[result.chunk.chunk_id],
             )
             for position, result in enumerate(ordered, start=1)
         ],

@@ -1,0 +1,28 @@
+name = "retrievers"
+question = "What do BM25, fusion and the cross-encoder each add, and what does a deeper rerank pool cost?"
+mode = "retrieval"
+
+[[variants]]
+name = "dense"
+overrides = { retrieval = { retriever = "dense" }, rerank = { enabled = false } }
+
+[[variants]]
+name = "bm25"
+overrides = { retrieval = { retriever = "bm25" }, rerank = { enabled = false } }
+
+[[variants]]
+name = "hybrid"
+overrides = { retrieval = { retriever = "hybrid" }, rerank = { enabled = false } }
+
+[[variants]]
+name = "dense-rerank"
+overrides = { retrieval = { retriever = "dense" }, rerank = { enabled = true } }
+
+[[variants]]
+name = "hybrid-rerank"
+overrides = { retrieval = { retriever = "hybrid" }, rerank = { enabled = true } }
+
+[[variants]]
+name = "hybrid-rerank-pool-40"
+description = "30 candidates per retriever, top 40 of the fusion reranked"
+overrides = { retrieval = { retriever = "hybrid", candidates_per_retriever = 30 }, rerank = { enabled = true, top_n = 40 } }

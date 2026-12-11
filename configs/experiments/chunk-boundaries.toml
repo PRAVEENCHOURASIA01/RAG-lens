@@ -1,0 +1,28 @@
+name = "chunk-boundaries"
+question = "When small chunks split the evidence, does overlap or structure-aware splitting recover the answers? Run on the 15 golden questions whose evidence fixed 64-token windows without overlap split in every location."
+mode = "answers"
+question_ids = [
+  "dm-invalid-config", "dm-stdio-logging", "dm-dubious-ownership", "dm-serialized-tests",
+  "dm-git-flags", "dm-new-tool-rule", "pep-docstring-length", "pep-blank-lines", "pep-621-table",
+  "pep-walrus-statement", "syn-distro-pip", "mh-file-limit", "mh-readability",
+  "mh-destructive-tools", "mh-walrus-scope",
+]
+
+[base.retrieval]
+retriever = "hybrid"
+[base.rerank]
+enabled = true
+[base.generation]
+provider = "ollama"
+
+[[variants]]
+name = "fixed-64-no-overlap"
+overrides = { chunking = { strategy = "fixed", chunk_size_tokens = 64, overlap_tokens = 0 } }
+
+[[variants]]
+name = "fixed-64-overlap-16"
+overrides = { chunking = { strategy = "fixed", chunk_size_tokens = 64, overlap_tokens = 16 } }
+
+[[variants]]
+name = "recursive-64"
+overrides = { chunking = { strategy = "recursive", chunk_size_tokens = 64, overlap_tokens = 8 } }

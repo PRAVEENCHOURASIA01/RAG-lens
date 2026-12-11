@@ -1,9 +1,9 @@
 import argparse
+import json
 import statistics
 import sys
 import time
 from collections import Counter
-from datetime import UTC, datetime
 from pathlib import Path
 
 import numpy as np
@@ -12,18 +12,23 @@ from rag_lens.chunking.models import Chunk
 from rag_lens.chunking.stats import ChunkStats, summarize
 from rag_lens.chunking.tokens import RegexTokenizer
 from rag_lens.config import Settings, load_settings
-from rag_lens.evaluation.dataset import ResolvedQuestion, load_dataset, resolve_dataset
-from rag_lens.evaluation.judge import LlmJudge
+from rag_lens.evaluation.experiments import Variant, load_suite, run_suite
+from rag_lens.evaluation.position import (
+    PositionCase,
+    PositionResult,
+    gold_chunk,
+    hard_distractors,
+    run_positions,
+    summarize_positions,
+)
 from rag_lens.evaluation.retrieval_metrics import is_relevant
 from rag_lens.evaluation.runner import (
-    Evaluator,
     QuestionResult,
+    question_success,
     run_metadata,
-    write_run,
 )
-from rag_lens.evaluation.runner import (
-    summarize as summarize_run,
-)
+from rag_lens.evaluation.session import ModelCache, load_golden, run_directory, run_evaluation
+from rag_lens.generation.answerer import LlmAnswerer
 from rag_lens.generation.ollama import OllamaGenerator
 from rag_lens.hardware import detect_hardware
 from rag_lens.ingest.models import Document
@@ -106,6 +111,15 @@ def build_parser() -> argparse.ArgumentParser:
     eval_command.add_argument("--order", choices=["rank", "edges", "document"], default=None)
     eval_command.add_argument("--judge", action="store_true", help="Add the optional LLM judge.")
     eval_command.add_argument("--ids", nargs="+", default=None, help="Only these question ids.")
+    position_command = commands.add_parser(
+        "position-test", help="Move the evidence chunk through a long context (lost in the middle)."
+    )
+    position_command.add_argument("--size", type=int, default=20, help="Chunks in the context.")
+    position_command.add_argument("--positions", type=int, nargs="+", default=[1, 10, 20])
+    position_command.add_argument("--kinds", nargs="+", default=["factual", "synonym"])
+    position_command.add_argument("--limit", type=int, default=None)
+    experiment_command = commands.add_parser("experiment", help="Run an experiment suite.")
+    experiment_command.add_argument("suite", type=Path, help="Suite TOML file.")
     retrieval_bench = commands.add_parser("bench-retrieval", help="Time each retrieval stage.")
     retrieval_bench.add_argument("--queries", type=int, default=50)
     return parser
@@ -446,10 +460,6 @@ def run_ask(settings: Settings, options: argparse.Namespace) -> None:
     print_answer_trace(trace, documents, options.show_prompt)
 
 
-def load_golden(settings: Settings, documents: list[Document]) -> list[ResolvedQuestion]:
-    return resolve_dataset(load_dataset(settings.evaluation.dataset), documents)
-
-
 def run_eval_check(settings: Settings, options: argparse.Namespace) -> None:
     store = DocumentStore(settings.cache_dir)
     store.ingest(settings.corpus)
@@ -523,31 +533,103 @@ def run_eval(settings: Settings, options: argparse.Namespace) -> None:
     settings = ask_settings(settings, options)
     if options.judge:
         settings = with_overrides(settings, "evaluation", {"judge": True})
-    needs_model = settings.retrieval.retriever != "bm25" or settings.retrieval.hyde
-    model = load_embedding_model(settings) if needs_model else None
-    reranker = CrossEncoderReranker(settings.rerank) if settings.rerank.enabled else None
-    corpus = build_indexed_corpus(settings, model)
-    questions = load_golden(settings, corpus.documents)
-    if options.ids:
-        questions = [q for q in questions if q.question.id in set(options.ids)]
-    rag = build_rag_pipeline(settings, corpus, model, reranker)
-    judge = None
-    if settings.evaluation.judge and not options.retrieval_only:
-        judge_settings = settings.generation.model_copy(
-            update={"ollama_model": settings.evaluation.judge_model}
-        )
-        judge = LlmJudge(OllamaGenerator(judge_settings, settings.seed))
-    evaluator = Evaluator(settings, rag, corpus.chunks, judge, options.retrieval_only)
     command = "rag-lens " + " ".join(sys.argv[1:])
-    metadata = run_metadata(settings, command, options.retrieval_only)
-    print(f"{len(questions)} questions, {len(corpus.chunks)} chunks ({corpus.signature})")
-    results = evaluator.run(questions, print_progress)
-    summary = summarize_run(results, evaluator.cutoffs)
-    stamp = datetime.now(UTC).strftime("%Y%m%d-%H%M%S")
-    directory = settings.evaluation.runs_dir / f"{eval_run_name(options)}-{stamp}"
-    write_run(directory, settings, metadata, results, summary)
-    print_summary(summary)
-    print(f"\nwrote {directory}")
+    outcome = run_evaluation(
+        settings,
+        run_directory(settings, eval_run_name(options)),
+        command,
+        options.retrieval_only,
+        ModelCache(),
+        options.ids or (),
+        print_progress,
+    )
+    print_summary(outcome.summary)
+    print(f"\nwrote {outcome.directory}")
+
+
+def run_position_test(settings: Settings, options: argparse.Namespace) -> None:
+    if max(options.positions) > options.size or min(options.positions) < 1:
+        raise SystemExit("positions must lie between 1 and --size")
+    settings = with_overrides(settings, "retrieval", {"retriever": "hybrid", "top_k": 5})
+    settings = with_overrides(settings, "rerank", {"enabled": False})
+    settings = with_overrides(settings, "generation", {"provider": "ollama"})
+    models = ModelCache()
+    model = models.embedding(settings)
+    corpus = build_indexed_corpus(settings, model)
+    retrieval = build_retrieval_pipeline(settings, corpus, model, None)
+    minimum = settings.evaluation.evidence_min_coverage
+    cases: list[PositionCase] = []
+    skipped = 0
+    for resolved in load_golden(settings, corpus.documents):
+        question = resolved.question
+        if question.kind not in options.kinds or len(question.evidence) != 1:
+            continue
+        gold = gold_chunk(resolved, corpus.chunks)
+        if gold is None:
+            skipped += 1
+            continue
+        distractors = hard_distractors(resolved, gold, retrieval, options.size - 1, minimum)
+        if len(distractors) < options.size - 1:
+            skipped += 1
+            continue
+        cases.append(PositionCase(question=resolved, gold=gold, distractors=distractors))
+    cases = cases[: options.limit] if options.limit else cases
+    print(
+        f"{len(cases)} questions; {skipped} skipped "
+        "(no chunk holds the whole quote, or too few hard distractors)"
+    )
+    answerer = LlmAnswerer(OllamaGenerator(settings.generation, settings.seed))
+
+    def progress(result: PositionResult) -> None:
+        mark = "PASS" if result.correct else ("REFUSED" if result.refused else "FAIL")
+        print(
+            f"  {result.id:<26} position {result.position:>2}  {mark:<7} "
+            f"tokens={result.prompt_tokens} {result.milliseconds:>7.0f} ms",
+            flush=True,
+        )
+
+    command = "rag-lens " + " ".join(sys.argv[1:])
+    metadata = run_metadata(settings, command, False)
+    results = run_positions(cases, options.positions, answerer, RegexTokenizer(), progress)
+    summary = summarize_positions(results, settings.generation.context_window)
+    directory = run_directory(settings, "position")
+    directory.mkdir(parents=True, exist_ok=True)
+    (directory / "metadata.json").write_text(json.dumps(metadata, indent=2) + "\n")
+    (directory / "settings.json").write_text(settings.model_dump_json(indent=2) + "\n")
+    (directory / "summary.json").write_text(json.dumps(summary, indent=2) + "\n")
+    (directory / "results.jsonl").write_text("".join(r.model_dump_json() + "\n" for r in results))
+    print(json.dumps(summary, indent=2))
+    print(f"wrote {directory}")
+
+
+def run_experiment(settings: Settings, options: argparse.Namespace) -> None:
+    suite = load_suite(options.suite)
+    root = run_directory(settings, suite.name)
+    models = ModelCache()
+    command = "rag-lens " + " ".join(sys.argv[1:])
+
+    def run_variant(
+        variant: Variant, variant_settings: Settings
+    ) -> tuple[int, dict[str, object], dict[str, bool]]:
+        print(f"== {variant.name}: {variant.description}", flush=True)
+        outcome = run_evaluation(
+            variant_settings,
+            root / variant.name,
+            command,
+            suite.mode == "retrieval",
+            models,
+            suite.question_ids,
+        )
+        cutoffs = variant_settings.evaluation.cutoffs
+        cutoff = max(k for k in cutoffs if k <= variant_settings.retrieval.top_k)
+        return outcome.chunks, outcome.summary, question_success(outcome.results, cutoff)
+
+    table = run_suite(suite, settings, run_variant)
+    root.mkdir(parents=True, exist_ok=True)
+    (root / "suite.toml").write_bytes(options.suite.read_bytes())
+    report = f"# {suite.name}\n\n{suite.question}\n\nCommand: `{command}`\n\n{table}\n"
+    (root / "comparison.md").write_text(report)
+    print(f"\n{table}\n\nwrote {root}")
 
 
 RETRIEVAL_VARIANTS = (
@@ -622,6 +704,10 @@ def main(arguments: list[str] | None = None) -> int:
         run_eval_check(settings, options)
     elif options.command == "eval":
         run_eval(settings, options)
+    elif options.command == "position-test":
+        run_position_test(settings, options)
+    elif options.command == "experiment":
+        run_experiment(settings, options)
     elif options.command == "bench-retrieval":
         run_bench_retrieval(settings, options)
     return 0
